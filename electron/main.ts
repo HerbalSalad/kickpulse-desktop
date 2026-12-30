@@ -18,7 +18,7 @@ import { connectToKickPulse } from './ws-client';
 import type { WsClientHandle } from './ws-client';
 import { connectTwitchIrc } from './twitch-irc';
 import {
-  loginWithKick, loginWithTwitch, linkKick, linkTwitch, connectCustomBotKick, connectCustomBotTwitch,
+  loginWithKick, loginWithTwitch, getSessionTokens, linkKick, linkTwitch, connectCustomBotKick, connectCustomBotTwitch,
 } from './oauth-login';
 import type { TwitchIrcHandle } from './twitch-irc';
 import {
@@ -613,6 +613,10 @@ app.whenReady().then(async () => {
   // ----- Account / config -----
   ipcMain.handle('config:get', () => loadConfig());
   ipcMain.handle('status:get', () => currentStatus);
+  ipcMain.handle('editor-session:get', () => {
+    const { apiKey } = loadConfig();
+    return apiKey ? getSessionTokens(apiKey) : null;
+  });
   ipcMain.handle('config:set-minimize-to-tray', (_e, enabled: boolean) => {
     saveConfig({ minimizeToTrayOnClose: enabled });
     return { ok: true };
@@ -838,7 +842,7 @@ app.whenReady().then(async () => {
     try {
       const me = currentStatus.me;
       if (!me) throw new Error('Not connected yet');
-      await linkKick(me.userId);
+      await linkKick(requireApiKey());
       await saveApiKeyAndConnect(requireApiKey());
       return { ok: true };
     } catch (err: any) {
@@ -849,7 +853,7 @@ app.whenReady().then(async () => {
     try {
       const me = currentStatus.me;
       if (!me) throw new Error('Not connected yet');
-      await linkTwitch(me.userId);
+      await linkTwitch(requireApiKey());
       await saveApiKeyAndConnect(requireApiKey());
       return { ok: true };
     } catch (err: any) {

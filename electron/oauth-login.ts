@@ -31,14 +31,6 @@ import crypto from 'node:crypto';
 
 const WEBSITE = 'https://www.kickpulsebot.com';
 
-// Same public anon key the real website's own bundle embeds (not a secret
-// — see src/lib/supabase.ts's own comment on this exact pair) — used here
-// via a plain REST call instead of the JS SDK, since the main process has
-// no reason to pull in the whole supabase-js client for one RPC call.
-const SUPABASE_URL = 'https://blqnhiatjjzuqpujhdmr.supabase.co';
-const SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJscW5oaWF0amp6dXFwdWpoZG1yIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njc2MDUxMDAsImV4cCI6MjA4MzE4MTEwMH0.Q2WKOKEIWJl1bT3GJZ-Mu0UQftUQ7mIXc4jUAUwneHI';
-
 const KICK_SCOPES = [
   'user:read', 'channel:read', 'channel:write', 'channel:rewards:read', 'channel:rewards:write',
   'chat:write', 'streamkey:read', 'events:subscribe', 'moderation:ban', 'moderation:chat_message:manage', 'kicks:read',
@@ -119,39 +111,42 @@ async function readErrorMessage(r: Response): Promise<string | undefined> {
   }
 }
 
-async function exchangeKickCode(code: string, codeVerifier: string, redirectUri: string): Promise<{ tokens: any; user: any }> {
-  const r = await fetch(`${WEBSITE}/auth/kick/exchange`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, codeVerifier, redirectUri }),
-  });
-  if (!r.ok) throw new Error((await readErrorMessage(r)) || 'Kick token exchange failed');
-  return r.json() as Promise<any>;
-}
+// What the server does with a verified login (2026-12-30, website
+// lib/accountLogin.js):
+//   none    -> hands back { tokens, user }: connecting a separate bot account
+//   'login' -> finds/creates the KickPulse account: { user, account }
+//   'link'  -> attaches the platform to the account `apiKey` belongs to
+// This used to be done from here by calling the database functions directly
+// with the public key, which let anyone claim anyone's account.
+type ExchangeMode = { intent: 'login' } | { intent: 'link'; apiKey: string } | undefined;
 
-async function exchangeTwitchCode(code: string, redirectUri: string): Promise<{ tokens: any; user: any }> {
-  const r = await fetch(`${WEBSITE}/auth/twitch/exchange`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, redirectUri }),
-  });
-  if (!r.ok) throw new Error((await readErrorMessage(r)) || 'Twitch token exchange failed');
-  return r.json() as Promise<any>;
-}
-
-// Same SECURITY DEFINER RPC the website's own callbacks call directly from
-// the browser (see KickAuthCallback.tsx/TwitchAuthCallback.tsx) — handing
-// back session_token straight from the RPC response is the whole point of
-// the 2026-09-29 session_token-anon-exposure fix (CLAUDE.md's own writeup),
-// so no separate anon SELECT is ever needed here either.
-async function findOrCreatePlatformUser(params: Record<string, unknown>): Promise<{ userId: string | null; sessionToken: string | null }> {
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/find_or_create_platform_user`, {
+async function exchangeCode(platform: 'kick' | 'twitch', body: Record<string, string>, mode: ExchangeMode): Promise<any> {
+  const r = await fetch(`${WEBSITE}/auth/${platform}/exchange`, {
     method: 'POST',
-    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+    headers: {
+      'Content-Type': 'application/json',
+      ...(mode?.intent === 'link' ? { Authorization: `Bearer ${mode.apiKey}` } : {}),
+    },
+    body: JSON.stringify({ ...body, intent: mode?.intent }),
   });
-  if (!r.ok) throw new Error(await r.text().catch(() => 'Account lookup failed'));
-  const rows = await r.json();
-  const row = Array.isArray(rows) ? rows[0] : rows;
-  return { userId: row?.user_id ?? null, sessionToken: row?.session_token ?? null };
+  if (!r.ok) throw new Error((await readErrorMessage(r)) || `${platform === 'kick' ? 'Kick' : 'Twitch'} login failed`);
+  return r.json();
+}
+
+const exchangeKickCode = (code: string, codeVerifier: string, redirectUri: string, mode?: ExchangeMode) =>
+  exchangeCode('kick', { code, codeVerifier, redirectUri }, mode);
+const exchangeTwitchCode = (code: string, redirectUri: string, mode?: ExchangeMode) =>
+  exchangeCode('twitch', { code, redirectUri }, mode);
+
+// Embedded website editors need the account's session tokens. Only a real login
+// has them: an API key gets a 401 here, by design, and null is returned.
+export async function getSessionTokens(credential: string): Promise<{ kickToken: string | null; twitchToken: string | null } | null> {
+  try {
+    const r = await fetch(`${WEBSITE}/auth/session`, { headers: { Authorization: `Bearer ${credential}` } });
+    return r.ok ? ((await r.json()) as any) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function loginWithKick(): Promise<string> {
@@ -174,48 +169,23 @@ export async function loginWithKick(): Promise<string> {
   const code = params.get('code');
   if (!code || params.get('state') !== state) throw new Error('Kick login failed — invalid response');
 
-  const { tokens, user } = await exchangeKickCode(code, codeVerifier, redirectUri);
-  if (!user) throw new Error('No Kick user data returned');
-  const platformUserId = String(user.user_id);
-  const username = user.username || user.name || '';
-
-  const { sessionToken } = await findOrCreatePlatformUser({
-    p_platform: 'kick',
-    p_platform_user_id: platformUserId,
-    p_username: username,
-    p_display_name: user.display_name || username,
-    p_profile_picture: user.profile_picture || null,
-    p_access_token: tokens.access_token,
-    p_refresh_token: tokens.refresh_token,
-    p_expires_in: tokens.expires_in || 3600,
-    p_referral_code: null,
-  });
-  if (!sessionToken) throw new Error('Login succeeded but no session token was returned');
-  return sessionToken;
+  const { account } = await exchangeKickCode(code, codeVerifier, redirectUri, { intent: 'login' });
+  if (!account?.sessionToken) throw new Error('Login succeeded but no session token was returned');
+  return account.sessionToken;
 }
 
 // linkKick/linkTwitch (2026-10-22, native Connections page — direct
 // feedback: "I want the settings and connections page on the desktop app
 // to be actually on the app. Not loading the site.") — same real
 // BrowserWindow OAuth dance as loginWithKick/loginWithTwitch above, but
-// calls link_platform_account instead of find_or_create_platform_user:
-// attaches the platform to the ALREADY-logged-in desktop session's own
-// userId instead of resolving/creating a (possibly different) one. Mirrors
+// attaches the platform to the ALREADY-logged-in desktop session's account
+// (intent 'link') instead of resolving/creating a (possibly different) one. Mirrors
 // the website's own Settings.tsx "Connect Twitch"/"Connect Kick" buttons
 // (src/lib/auth.ts's getKickAuthUrl/getTwitchAuthUrl + KickAuthCallback.tsx/
 // TwitchAuthCallback.tsx's own link-vs-fresh-login branch) — same RPC, same
 // params, just called directly from the main process instead of a browser
 // callback page.
-async function linkPlatformAccount(params: Record<string, unknown>): Promise<void> {
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/link_platform_account`, {
-    method: 'POST',
-    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  if (!r.ok) throw new Error(await r.text().catch(() => 'Failed to link account'));
-}
-
-export async function linkKick(userId: string): Promise<void> {
+export async function linkKick(apiKey: string): Promise<void> {
   const { kickClientId } = await fetchClientIds();
   if (!kickClientId) throw new Error('Kick login is not configured on the server right now');
 
@@ -235,24 +205,10 @@ export async function linkKick(userId: string): Promise<void> {
   const code = params.get('code');
   if (!code || params.get('state') !== state) throw new Error('Kick login failed — invalid response');
 
-  const { tokens, user } = await exchangeKickCode(code, codeVerifier, redirectUri);
-  if (!user) throw new Error('No Kick user data returned');
-  const username = user.username || user.name || '';
-
-  await linkPlatformAccount({
-    p_user_id: userId,
-    p_platform: 'kick',
-    p_platform_user_id: String(user.user_id),
-    p_username: username,
-    p_display_name: user.display_name || username,
-    p_profile_picture: user.profile_picture || null,
-    p_access_token: tokens.access_token,
-    p_refresh_token: tokens.refresh_token,
-    p_expires_in: tokens.expires_in || 3600,
-  });
+  await exchangeKickCode(code, codeVerifier, redirectUri, { intent: 'link', apiKey });
 }
 
-export async function linkTwitch(userId: string): Promise<void> {
+export async function linkTwitch(apiKey: string): Promise<void> {
   const { twitchClientId } = await fetchClientIds();
   if (!twitchClientId) throw new Error('Twitch login is not configured on the server right now');
 
@@ -270,21 +226,7 @@ export async function linkTwitch(userId: string): Promise<void> {
   const code = params.get('code');
   if (!code || params.get('state') !== state) throw new Error('Twitch login failed — invalid response');
 
-  const { tokens, user } = await exchangeTwitchCode(code, redirectUri);
-  if (!user) throw new Error('No Twitch user data returned');
-  const username = user.login || user.display_name || '';
-
-  await linkPlatformAccount({
-    p_user_id: userId,
-    p_platform: 'twitch',
-    p_platform_user_id: String(user.id),
-    p_username: username,
-    p_display_name: user.display_name || username,
-    p_profile_picture: user.profile_image_url || null,
-    p_access_token: tokens.access_token,
-    p_refresh_token: tokens.refresh_token,
-    p_expires_in: tokens.expires_in || 3600,
-  });
+  await exchangeTwitchCode(code, redirectUri, { intent: 'link', apiKey });
 }
 
 // connectCustomBotKick/connectCustomBotTwitch (2026-10-22, native Connections
@@ -393,22 +335,7 @@ export async function loginWithTwitch(): Promise<string> {
   const code = params.get('code');
   if (!code || params.get('state') !== state) throw new Error('Twitch login failed — invalid response');
 
-  const { tokens, user } = await exchangeTwitchCode(code, redirectUri);
-  if (!user) throw new Error('No Twitch user data returned');
-  const platformUserId = String(user.id);
-  const username = user.login || user.display_name || '';
-
-  const { sessionToken } = await findOrCreatePlatformUser({
-    p_platform: 'twitch',
-    p_platform_user_id: platformUserId,
-    p_username: username,
-    p_display_name: user.display_name || username,
-    p_profile_picture: user.profile_image_url || null,
-    p_access_token: tokens.access_token,
-    p_refresh_token: tokens.refresh_token,
-    p_expires_in: tokens.expires_in || 3600,
-    p_referral_code: null,
-  });
-  if (!sessionToken) throw new Error('Login succeeded but no session token was returned');
-  return sessionToken;
+  const { account } = await exchangeTwitchCode(code, redirectUri, { intent: 'login' });
+  if (!account?.sessionToken) throw new Error('Login succeeded but no session token was returned');
+  return account.sessionToken;
 }

@@ -42,7 +42,6 @@
 import { ExternalLink, ArrowLeft } from 'lucide-react';
 import { widgetForKey } from '../lib/widgetCatalog';
 import { Page, Button, EmptyState, COLORS } from '../components/ui';
-import { desktopSessionFragment } from '../lib/webviewSession';
 import { EditorWebview } from '../components/EditorWebview';
 import { WEBSITE } from '../constants';
 
@@ -70,10 +69,8 @@ export default function WidgetEditorPage({ widgetKey, userId, isPremium, onBack 
   // ?embed=1 (2026-10-22) — the website's DashboardLayout now renders
   // chrome-free (no sidebar) for any dashboard route when this is set, so
   // this embed no longer shows the whole site — just the widget's own
-  // settings panel, same as the Studio pages' own embeds. Appended after
-  // desktopSessionFragment's own hash fragment since that's a `#...` auth
-  // token, not a query string — `?embed=1` has to land before the `#`.
-  const embedSrc = `${plainUrl}?embed=1${desktopSessionFragment(userId)}`;
+  // settings panel, same as the Studio pages' own embeds.
+  const embedUrl = `${plainUrl}?embed=1`;
 
   return (
     <Page
@@ -91,7 +88,7 @@ export default function WidgetEditorPage({ widgetKey, userId, isPremium, onBack 
       {locked ? (
         <EmptyState title="Premium widget" body="Upgrade on the website to edit this one." />
       ) : (
-        <EditorWebview src={embedSrc} />
+        <EditorWebview url={embedUrl} userId={userId} />
       )}
     </Page>
   );

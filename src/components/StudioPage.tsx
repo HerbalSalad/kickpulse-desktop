@@ -7,7 +7,6 @@ import { ArrowLeft, ExternalLink } from 'lucide-react';
 import { Page, Button, EmptyState, Loading } from './ui';
 import { ConfigGrid, type ConfigCardItem } from './ConfigGrid';
 import { EditorWebview } from './EditorWebview';
-import { desktopSessionFragment } from '../lib/webviewSession';
 import { attempt, errorText } from '../lib/attempt';
 import { WEBSITE } from '../constants';
 
@@ -77,7 +76,7 @@ export function StudioPage({ title, icon, subtitle, createLabel, emptyTitle, emp
       ) : undefined}
     >
       {url && userId ? (
-        <EditorWebview src={`${url}${desktopSessionFragment(userId)}`} />
+        <EditorWebview url={url} userId={userId} />
       ) : error ? (
         <EmptyState title={`Couldn't load ${title}`} body={`${error[0].toUpperCase()}${error.slice(1)}.`} action={<Button variant="primary" onClick={refresh}>Try again</Button>} />
       ) : !items ? (

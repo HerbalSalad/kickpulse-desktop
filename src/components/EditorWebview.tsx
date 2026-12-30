@@ -3,15 +3,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Section, Button, EmptyState, Loading } from './ui';
 import { useWebviewPreloadUrl, useWebviewLocalFileBridge } from '../lib/webviewBridge';
+import { desktopSessionFragment, type EditorSession } from '../lib/webviewSession';
 
 const ABORTED = -3; // Chromium's code for "replaced by another navigation"
 
-export function EditorWebview({ src }: { src: string }) {
+export function EditorWebview({ url, userId }: { url: string; userId: string }) {
   const preloadUrl = useWebviewPreloadUrl();
   const bridgeRef = useWebviewLocalFileBridge();
   const [el, setEl] = useState<any>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [tries, setTries] = useState(0);
+  // undefined = still asking; null = connected with an API key, no session to pass on
+  const [session, setSession] = useState<EditorSession | null | undefined>(undefined);
+  useEffect(() => {
+    let gone = false;
+    window.kickpulseDesktop.getEditorSession().catch(() => null).then((s) => { if (!gone) setSession(s); });
+    return () => { gone = true; };
+  }, []);
 
   const ref = useCallback((node: any) => { bridgeRef(node); setEl(node); }, [bridgeRef]);
 
@@ -40,8 +48,8 @@ export function EditorWebview({ src }: { src: string }) {
     <Section style={{ padding: 0, overflow: 'hidden', flex: 1, minHeight: 500, marginBottom: 0, position: 'relative' }}>
       {state === 'loading' && <div style={{ position: 'absolute', inset: 0 }}><Loading what="the editor" /></div>}
       {/* `preload` only counts if it's set before the first load, so wait for it. */}
-      {preloadUrl !== null && (
-        <webview key={tries} ref={ref} src={src} preload={preloadUrl || undefined} partition="persist:kickpulse-webembed"
+      {preloadUrl !== null && session !== undefined && (
+        <webview key={tries} ref={ref} src={`${url}${desktopSessionFragment(userId, session)}`} preload={preloadUrl || undefined} partition="persist:kickpulse-webembed"
           style={{ width: '100%', height: '100%', display: 'flex' }} />
       )}
     </Section>
