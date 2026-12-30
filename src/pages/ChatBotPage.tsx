@@ -207,12 +207,7 @@ export default function ChatBotPage() {
             ) : (
               filtered.map((row) => (
                 <div key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 6px', borderBottom: `1px solid ${COLORS.border}`, opacity: row.enabled === false ? 0.55 : 1 }}>
-                  <button onClick={() => toggleEnabled(row)} style={{
-                    position: 'relative', width: 34, height: 19, borderRadius: 999, flexShrink: 0, border: 'none', cursor: 'pointer',
-                    background: row.enabled === false ? 'rgba(255,255,255,0.14)' : COLORS.success,
-                  }}>
-                    <span style={{ position: 'absolute', top: 2, left: row.enabled === false ? 2 : 17, width: 15, height: 15, borderRadius: '50%', background: '#fff' }} />
-                  </button>
+                  <Toggle checked={row.enabled !== false} onChange={() => toggleEnabled(row)} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</div>
                     <div style={{ fontSize: 11, color: COLORS.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.message}</div>

@@ -231,7 +231,7 @@ function ChatModeTab() {
   };
 
   return (
-    <Section title="Chat Mode — Twitch only" style={{ maxWidth: 520 }}>
+    <Section title="Chat Mode — Twitch only">
       <p style={{ fontSize: 12, color: COLORS.textDim, marginTop: -4, marginBottom: 14 }}>
         These options only apply to your Twitch chat. Kick has no chat-mode API yet (slow mode,
         followers-only, etc.) — we haven't found a way to do this on Kick.

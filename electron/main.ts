@@ -33,6 +33,7 @@ import {
 } from './api';
 import { registerBroadcastIpc, handleBroadcastEvent, reportBroadcast, autoConnectBroadcast, disconnectBroadcast } from './ipc/broadcast';
 import { registerLightsIpc, handleLightEvent, reportLights } from './ipc/lights';
+import { removeOldCaptionModels } from './voiceModels';
 import { registerVoiceSettingsIpc, resumeVoice, reportVoiceEnabledNow, setVoiceEnabled } from './ipc/voice';
 import { registerWebsiteIpc, requireApiKey } from './ipc/website';
 import { startMediaServer } from './media-server';
@@ -936,6 +937,7 @@ app.whenReady().then(async () => {
   // been set as active yet.
   lightScenes.applyActiveScene().catch(() => {}).then(() => lights.findMovedLights()).catch(() => {});
   resumeVoice();
+  removeOldCaptionModels();
 });
 
 app.on('before-quit', () => {

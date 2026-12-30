@@ -24,7 +24,16 @@ declare global {
     kickpulseVoice?: {
       onSetInputDevice: (cb: (deviceId: string | null) => void) => () => void;
       sendAudioFrame: (frame: ArrayBuffer) => void;
+      reportMicError: (message: string | null) => void;
     };
+  }
+}
+
+function micProblem(err: unknown): string {
+  switch ((err as DOMException)?.name) {
+    case 'NotFoundError': return 'No microphone found. Plug one in and it will start by itself.';
+    case 'NotAllowedError': return 'Windows is blocking the microphone. Turn on "Let desktop apps access your microphone" in Settings > Privacy & security > Microphone.';
+    default: return "Couldn't open the microphone. Another program may be using it. Trying again every few seconds.";
   }
 }
 
@@ -74,10 +83,12 @@ export default function VoiceApp() {
       } catch (err) {
         if (closed || mine !== run) return;
         console.error('[voice] mic capture failed, trying again shortly', err);
+        window.kickpulseVoice?.reportMicError(micProblem(err));
         retryTimer = setTimeout(start, 5000);
         return;
       }
       if (closed || mine !== run) { stream.getTracks().forEach((t) => t.stop()); return; }
+      window.kickpulseVoice?.reportMicError(null);
 
       // Requesting the AudioContext itself at 16kHz makes Chromium's own
       // internal resampler convert from whatever the mic's native rate is

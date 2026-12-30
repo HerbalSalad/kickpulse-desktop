@@ -23,7 +23,7 @@
 // lockstep with the website's own ChatBot.tsx, not left to drift. Reuses
 // this app's own native PulseActionEditor.tsx (already proven in
 // PulseEnginePage.tsx), Premium-gated via its `locked` prop.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Row, TextInput, NumberInput, Select, Toggle, Button, COLORS, LinesInput } from './ui';
 import { VARIABLE_GROUPS } from '../lib/chatBotVariables';
@@ -252,9 +252,21 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
   // Changing the type can hide the open tile; show the first one instead of nothing.
   const activeTile = visibleTiles.some((tl) => tl.key === pickedTile) ? pickedTile : visibleTiles[0]?.key;
 
+  // Clicking outside or pressing Escape is easy to do by accident, so check
+  // before throwing away something half-written.
+  const [original] = useState(() => JSON.stringify(draft));
+  const dismiss = () => {
+    if (JSON.stringify(draft) === original || window.confirm('Close without saving your changes?')) onCancel();
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-      <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.75)' }} onClick={onCancel} />
+      <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.75)' }} onClick={dismiss} />
       <div style={{ position: 'relative', zIndex: 1, background: COLORS.panel, border: `1px solid ${COLORS.borderStrong}`, borderRadius: 16, width: '100%', maxWidth: 920, maxHeight: '88vh', display: 'flex', flexDirection: 'column', padding: 20 }}>
         <h2 style={{ fontSize: 15, fontWeight: 700, margin: '0 0 16px', flexShrink: 0 }}>{draft.id ? 'Edit' : 'Add'} {t === 'variable' ? 'Command' : t === 'timed' ? 'Timer' : t === 'walkon' ? 'Walk-on' : 'Keyword'}</h2>
 

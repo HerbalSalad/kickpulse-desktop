@@ -15,8 +15,7 @@ your chat, chat bot and moderation next to the full website editors.
 - **Lights**: WLED, Philips Hue, Govee (LAN Control), Elgato and Magic Home.
   All local, no cloud. Light Scenes are the resting look, Light Reactions are
   temporary effects that hand back to the active scene.
-- **Voice Commands** (Vosk) and live captions (whisper.cpp), both running on
-  this PC.
+- **Voice Commands** (Vosk), running on this PC.
 - **Local Media**: serves a picked file at a stable
   `http://127.0.0.1:47832/media/<id>` URL any widget can use.
 - **Dashboard, Chat Bot, Chat Alerts, Moderation, Community Bans, Stream
@@ -46,7 +45,7 @@ electron/              main process (CommonJS TypeScript)
   light-channel.ts     one queue per light: ordered commands, one saved "before" state
   light-scenes.ts / light-reactions.ts
   lights/              one driver per brand, plus the network scan
-  voice*.ts, whisper*  voice commands and captions
+  voice*.ts            voice commands
   media-server.ts      local file server (Range requests supported)
   updater.ts           auto-update from GitHub Releases
 src/                   renderer (React + Vite)

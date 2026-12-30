@@ -1,5 +1,5 @@
-// electron/download.ts — downloads one large file (the voice models), shared
-// by voiceModels.ts and whisperModels.ts. The finished file only ever appears
+// electron/download.ts — downloads one large file, for voiceModels.ts.
+// The finished file only ever appears
 // at `dest` once it's complete, so a cancelled or dropped download can never
 // be mistaken for a working model.
 import fs from 'node:fs';

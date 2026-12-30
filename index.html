@@ -23,6 +23,10 @@
       /* Don't also set scrollbar-width/scrollbar-color: Chromium then ignores
          everything above and draws its own thicker bar with arrows. */
 
+      /* Dark checkboxes, native dropdown lists and text-box corners. */
+      :root { color-scheme: dark; accent-color: #7c3aed; }
+      ::-webkit-scrollbar-corner { background: transparent; }
+
       /* Browsers give form controls their own font unless told otherwise. */
       button, input, select, textarea { font-family: inherit; box-sizing: border-box; }
       /* What inline styles can't do: hover and keyboard focus. */

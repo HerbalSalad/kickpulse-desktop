@@ -181,11 +181,16 @@ export function NumberInput(props: { value: number; onChange: (v: number) => voi
   );
 }
 
+const CHEVRON = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>')}")`;
+
 export function Select<T extends string>(props: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; style?: CSSProperties; title?: string }) {
   return (
     <select
       value={props.value} onChange={(e) => props.onChange(e.target.value as T)} title={props.title}
-      style={{ ...fieldBase, width: '100%', boxSizing: 'border-box', appearance: 'none', cursor: 'pointer', ...props.style }}
+      style={{
+        ...fieldBase, width: '100%', boxSizing: 'border-box', appearance: 'none', cursor: 'pointer', textOverflow: 'ellipsis',
+        background: `${fieldBase.background} ${CHEVRON} no-repeat right 9px center`, paddingRight: 28, ...props.style,
+      }}
     >
       {props.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>

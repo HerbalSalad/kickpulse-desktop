@@ -96,7 +96,7 @@ export interface DesktopConfig {
   // voiceStrictVocabulary — "Strict phrase matching" (true, grammar-
   // constrained to your phrases + Recognition Words, much higher accuracy
   // on those, can't make out anything else) vs "Open vocabulary" (false,
-  // hears anything, needed for live captions of arbitrary speech).
+  // hears anything).
   voiceStrictVocabulary: boolean;
   // voiceRecognitionWords — extra words/short phrases (names, slang,
   // stream-specific terms) that help recognition accuracy without
@@ -105,17 +105,6 @@ export interface DesktopConfig {
   // voiceStrictVocabulary is on (Vosk's grammar is the only real biasing
   // lever this engine exposes).
   voiceRecognitionWords: string[];
-  // voiceLiveCaptionsEnabled — streams recognized text up to the website
-  // for the Live Captions OBS widget (routes/pulseRules.js's
-  // POST /voice-caption). Off by default — nothing is sent anywhere unless
-  // this is explicitly turned on, separate from Voice Commands itself being
-  // on.
-  voiceLiveCaptionsEnabled: boolean;
-  // voiceCaptionsModel (2026-11-06) — which whisper.cpp ggml model powers
-  // Live Captions specifically, independent of Voice Command matching above
-  // (still Vosk — see electron/whisperCaptions.ts's header for why captions
-  // moved to a separate engine entirely). See electron/whisperModels.ts.
-  voiceCaptionsModel: 'base' | 'small';
 }
 
 export type LightProvider = 'wled' | 'hue' | 'govee' | 'elgato' | 'magichome';

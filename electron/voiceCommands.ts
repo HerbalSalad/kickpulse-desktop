@@ -1,5 +1,5 @@
 // electron/voiceCommands.ts — Voice Commands' real recognition engine
-// (2026-10-23 rewrite, Whisper-WASM -> Vosk via vosk-koffi; 2026-10-27:
+// (Vosk, via vosk-koffi; 2026-10-27:
 // the actual Vosk Model/Recognizer calls moved into a worker_thread — see
 // electron/voiceWorker.ts's own header for why, it's a real fix for a real
 // reported bug, not a refactor for its own sake). vosk-koffi is a native
@@ -12,11 +12,6 @@
 // into the worker and reacts to its results; the grammar/word-list
 // building, per-phrase matching, cooldowns, and the heard-log all stay
 // here unchanged, since none of that is the expensive blocking part.
-// Live Captions reporting used to live here too — moved entirely to
-// electron/whisperCaptions.ts (2026-11-06, direct report: "vosk is SHIT for
-// captions") since Vosk's grammar is fundamentally the wrong tool for open
-// vocabulary (strict mode is phrase-constrained; open mode is inaccurate).
-// This file is Voice COMMANDS only now, matching its own filename.
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { loadConfig } from './store';
@@ -43,7 +38,7 @@ export interface VoicePhrase {
 // "does the worker already have the right model+grammar loaded" (same
 // recognizerKey idea the old inline version used) so a 'configure' message
 // is only sent when something genuinely changed, and routes the worker's
-// 'partial'/'final' results into the exact same matching/logging/caption
+// 'partial'/'final' results into the exact same matching/logging
 // pipeline that used to run right after a direct recognizer call. ──────────
 let worker: InstanceType<typeof Worker> | null = null;
 let workerConfigKey = ''; // detects when the grammar/model actually needs rebuilding
@@ -96,8 +91,7 @@ function normalize(s: string): string {
 // Vosk's grammar is fixed at Recognizer-construction time (no live
 // "setGrammar" exists) — "Strict phrase matching" mode constrains
 // recognition to just your bound phrases + Recognition Words (much higher
-// accuracy on those, can't make out anything outside that list — including
-// live captions of arbitrary speech). "Open vocabulary" hears anything, at
+// accuracy on those, can't make out anything outside that list). "Open vocabulary" hears anything, at
 // the cost of some accuracy on your specific phrases. Confirmed both modes
 // work via a real proof-of-concept before this was built.
 function buildGrammar(strict: boolean, phrases: VoicePhrase[], recognitionWords: string[]): string[] | undefined {
@@ -139,10 +133,6 @@ async function refreshPhrasesNow(): Promise<void> {
   } catch (err: any) {
     console.error('[voice] failed to refresh phrase list:', err?.message || err);
   }
-}
-
-export function getCachedPhrases(): VoicePhrase[] {
-  return phrases;
 }
 
 export function startPolling(): void {
@@ -225,11 +215,6 @@ function extractFlat(raw: any): { text: string; words: { word: string; conf?: nu
   return { text: r?.text || '', words: Array.isArray(r?.result) ? r.result : [] };
 }
 
-// Live Captions reporting moved OFF this Vosk pipeline entirely (2026-11-06)
-// — see electron/whisperCaptions.ts's own header for why. This file now
-// does ONLY what its own header already promises: phrase matching +
-// heard-log, nothing else.
-
 // ── The real entry point — called by main.ts for every raw PCM frame the
 // hidden listener window streams up (16-bit mono 16kHz, matching how
 // VoiceApp.tsx captures and resamples it). Posts the frame straight into
@@ -237,7 +222,7 @@ function extractFlat(raw: any): { text: string; words: { word: string; conf?: nu
 // actual blocking Vosk decode now happens on that thread, not this one, so
 // a slow/large model can no longer freeze the rest of the app. Results
 // come back asynchronously via handleWorkerMessage above, which runs the
-// exact same matching/logging/caption logic this function used to run
+// exact same matching/logging logic this function used to run
 // inline right after a direct recognizer call. ─────────────────────────────
 export async function handleAudioFrame(buffer: Buffer): Promise<void> {
   const cfg = loadConfig();

@@ -83,6 +83,7 @@ contextBridge.exposeInMainWorld('kickpulseVoice', {
     return listen('voice:set-input-device', cb);
   },
   sendAudioFrame: (frame: ArrayBuffer) => ipcRenderer.send('voice:audio-frame', frame),
+  reportMicError: (message: string | null): void => ipcRenderer.send('voice:mic-error', message),
 });
 
 contextBridge.exposeInMainWorld('kickpulseDesktop', {
@@ -242,39 +243,22 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   voice: {
     getSettings: (): Promise<{
       enabled: boolean; inputDeviceId: string | null;
-      strictVocabulary: boolean; recognitionWords: string[]; liveCaptionsEnabled: boolean;
-      captionsModel: 'base' | 'small';
+      strictVocabulary: boolean; recognitionWords: string[];
     }> => ipcRenderer.invoke('voice:get-settings'),
     setEnabled: (enabled: boolean): Promise<{ ok: boolean; needsModelDownload?: boolean }> => ipcRenderer.invoke('voice:set-enabled', enabled),
     setInputDevice: (deviceId: string | null): Promise<{ ok: boolean }> => ipcRenderer.invoke('voice:set-input-device', deviceId),
     setStrictVocabulary: (strict: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('voice:set-strict-vocabulary', strict),
     setRecognitionWords: (words: string[]): Promise<{ ok: boolean }> => ipcRenderer.invoke('voice:set-recognition-words', words),
-    setLiveCaptionsEnabled: (enabled: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('voice:set-live-captions-enabled', enabled),
     // Only one Vosk model exists now (Small — see electron/voiceModels.ts),
     // so these take no size argument any more.
     isModelReady: (): Promise<boolean> => ipcRenderer.invoke('voice:is-model-ready'),
     downloadModel: (): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('voice:download-model'),
     onDownloadProgress: (cb: (pct: number) => void): (() => void) => listen('voice:download-progress', cb),
-    // Live Captions' own whisper.cpp model (2026-11-06) — separate download/
-    // readiness/progress trio from Vosk's above, since it's a genuinely
-    // different engine/model format. See electron/whisperModels.ts.
-    setCaptionsModel: (key: 'base' | 'small'): Promise<{ ok: boolean }> => ipcRenderer.invoke('voice:set-captions-model', key),
-    isWhisperModelReady: (key: 'base' | 'small'): Promise<boolean> => ipcRenderer.invoke('voice:is-whisper-model-ready', key),
-    downloadWhisperModel: (key: 'base' | 'small'): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke('voice:download-whisper-model', key),
-    onDownloadWhisperProgress: (cb: (pct: number) => void): (() => void) => listen('voice:download-whisper-progress', cb),
     getHeardLog: (): Promise<{ text: string; confidence: number; matchedPhrase: string | null; at: number }[]> =>
       ipcRenderer.invoke('voice:get-heard-log'),
     getLivePartial: (): Promise<string> => ipcRenderer.invoke('voice:get-live-partial'),
-    getPhrases: (): Promise<{ id: string; phrase: string; matchMode: 'contains' | 'exact'; minConfidence: number; triggerImmediately: boolean }[]> =>
-      ipcRenderer.invoke('voice:get-phrases'),
-    // Live model comparison monitor (2026-11-06) — see electron/main.ts's
-    // own 'voice:set-compare-mode' handler for the full picture.
-    setCompareMode: (enabled: boolean): Promise<{ ok: boolean; error?: string; missing?: ('base' | 'small')[] }> =>
-      ipcRenderer.invoke('voice:set-compare-mode', enabled),
-    getCompareLog: (): Promise<{ at: number; results: { model: 'base' | 'small'; text: string; ms: number }[] }[]> =>
-      ipcRenderer.invoke('voice:get-compare-log'),
+    getMicError: (): Promise<string | null> => ipcRenderer.invoke('voice:get-mic-error'),
   },
 
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke('open-external', url),

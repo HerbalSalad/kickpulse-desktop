@@ -16,12 +16,7 @@
 // native module instead of the WASM approach the first pass used, and why
 // that's actually a better fit for everything this page controls: real
 // per-word confidence, a real grammar/word-list mechanism, true streaming
-// partial results). Collapsed to the Small model only (2026-11-06, direct
-// decision) — this only ever matches a short closed phrase list, where
-// Small's own strict-grammar mode already works great; Medium/Large/Extra
-// Large just cost more RAM/CPU for open-vocabulary accuracy this feature
-// never needed (that's what Live Captions' separate whisper.cpp engine is
-// for — see its own Engine setting further down this page).
+// partial results).
 import { useCallback, useEffect, useState } from 'react';
 import { Mic, MicOff, Plus, Trash2, Pencil, Download, ExternalLink } from 'lucide-react';
 import {
@@ -38,20 +33,6 @@ interface Rule {
 }
 interface Draft { name: string; trigger: Trigger; actions: PulseAction[]; cooldownSeconds: number }
 
-// Live Captions runs on a separate engine (whisper.cpp, not Vosk — see
-// electron/whisperCaptions.ts) specifically because Vosk's grammar is the
-// wrong tool for open-vocabulary speech: "strict" mode only hears your own
-// bound phrases, "open" mode is noticeably inaccurate on arbitrary speech.
-// These two options are the real survivors of a 6-model benchmark (base
-// through large-v3-turbo, timed + accuracy-checked) — medium and
-// large-v3-turbo both came back slower than real time on this hardware
-// (9-18s of CPU time per ~10s of speech), so they're not offered here at
-// all even though whisper.cpp supports them.
-const CAPTIONS_MODEL_OPTIONS: { value: WhisperModelKey; label: string; hint: string }[] = [
-  { value: 'base', label: 'Base (fast)', hint: '~57MB — lowest CPU cost, misses less-common names/words more often' },
-  { value: 'small', label: 'Small (accurate)', hint: '~465MB — still comfortably faster than real time, noticeably better at names/brands/usernames' },
-];
-
 export default function VoiceCommandsPage() {
   const [userId, setUserId] = useState<string | null>(null);
   const [apiKeyReady, setApiKeyReady] = useState(false);
@@ -62,16 +43,8 @@ export default function VoiceCommandsPage() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [strictVocabulary, setStrictVocabulary] = useState(false);
   const [recognitionWordsText, setRecognitionWordsText] = useState('');
-  const [liveCaptionsEnabled, setLiveCaptionsEnabled] = useState(false);
   const [modelReady, setModelReady] = useState<boolean | null>(null);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
-  const [captionsModel, setCaptionsModel] = useState<WhisperModelKey>('small');
-  const [captionsModelReady, setCaptionsModelReady] = useState<boolean | null>(null);
-  const [captionsDownloadPct, setCaptionsDownloadPct] = useState<number | null>(null);
-  const [compareModeEnabled, setCompareModeEnabledState] = useState(false);
-  const [compareLog, setCompareLog] = useState<{ at: number; results: { model: WhisperModelKey; text: string; ms: number }[] }[]>([]);
-  const [compareError, setCompareError] = useState<string | null>(null);
-  const [compareMissing, setCompareMissing] = useState<WhisperModelKey[]>([]);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
@@ -90,8 +63,6 @@ export default function VoiceCommandsPage() {
       setInputDeviceId(s.inputDeviceId);
       setStrictVocabulary(s.strictVocabulary);
       setRecognitionWordsText(s.recognitionWords.join('\n'));
-      setLiveCaptionsEnabled(s.liveCaptionsEnabled);
-      setCaptionsModel(s.captionsModel);
       setSettingsLoaded(true);
     })();
   }, []);
@@ -100,11 +71,6 @@ export default function VoiceCommandsPage() {
     if (!settingsLoaded) return;
     window.kickpulseDesktop.voice.isModelReady().then(setModelReady);
   }, [settingsLoaded]);
-
-  useEffect(() => {
-    if (!settingsLoaded) return;
-    window.kickpulseDesktop.voice.isWhisperModelReady(captionsModel).then(setCaptionsModelReady);
-  }, [settingsLoaded, captionsModel]);
 
   const refreshDevices = async () => {
     try {
@@ -124,7 +90,7 @@ export default function VoiceCommandsPage() {
     }
     const result = await window.kickpulseDesktop.voice.setEnabled(next);
     if (!result.ok && result.needsModelDownload) {
-      alert('Download the Vosk model first — use the Download button below.');
+      alert('Download the speech model first, using the button on this page.');
       return;
     }
     setEnabled(next);
@@ -158,86 +124,23 @@ export default function VoiceCommandsPage() {
     setWordsSaved(true);
   };
 
-  const changeLiveCaptions = async (v: boolean) => {
-    setLiveCaptionsEnabled(v);
-    await window.kickpulseDesktop.voice.setLiveCaptionsEnabled(v);
-  };
-
-  const changeCaptionsModel = async (key: WhisperModelKey) => {
-    setCaptionsModel(key);
-    await window.kickpulseDesktop.voice.setCaptionsModel(key);
-  };
-
-  const downloadCaptionsModel = async () => {
-    setCaptionsDownloadPct(0);
-    const off = window.kickpulseDesktop.voice.onDownloadWhisperProgress(setCaptionsDownloadPct);
-    const result = await window.kickpulseDesktop.voice.downloadWhisperModel(captionsModel);
-    off();
-    setCaptionsDownloadPct(null);
-    if (!result.ok) { alert(`Download failed: ${result.error}`); return; }
-    setCaptionsModelReady(true);
-  };
-
-  // Live compare monitor (2026-11-06) — see electron/main.ts's
-  // 'voice:set-compare-mode' handler for the full flow (temporarily starts
-  // the mic listener if Voice Commands itself isn't already on, for as
-  // long as this stays toggled on). No button to press per utterance —
-  // flip it once, then just talk; the poll loop below picks up new entries.
-  const toggleCompareMode = async (next: boolean) => {
-    setCompareError(null);
-    setCompareMissing([]);
-    if (next) setCompareLog([]);
-    const result = await window.kickpulseDesktop.voice.setCompareMode(next);
-    if (!result.ok) {
-      if (result.error === 'missing-models') {
-        setCompareError('Download both models first to compare them.');
-        setCompareMissing(result.missing || []);
-      } else {
-        setCompareError(result.error || 'Could not start the compare monitor.');
-      }
-      return;
-    }
-    setCompareModeEnabledState(next);
-  };
-
-  const downloadMissingCompareModel = (key: WhisperModelKey) => async () => {
-    const label = CAPTIONS_MODEL_OPTIONS.find((m) => m.value === key)?.label;
-    setCompareError(`Downloading ${label}…`);
-    const off = window.kickpulseDesktop.voice.onDownloadWhisperProgress((pct) => setCompareError(`Downloading ${label}… ${pct}%`));
-    const result = await window.kickpulseDesktop.voice.downloadWhisperModel(key);
-    off();
-    if (!result.ok) { setCompareError(`Download failed: ${result.error}`); return; }
-    setCompareMissing((m) => m.filter((k) => k !== key));
-    setCompareError(null);
-    if (key === captionsModel) setCaptionsModelReady(true);
-  };
-
-  useEffect(() => {
-    if (!compareModeEnabled) return;
-    let dead = false;
-    const tick = async () => {
-      const log = await window.kickpulseDesktop.voice.getCompareLog();
-      if (!dead) setCompareLog(log);
-    };
-    tick();
-    const id = setInterval(tick, 600);
-    return () => { dead = true; clearInterval(id); };
-  }, [compareModeEnabled]);
-
   // ── In-app live monitor ──────────────────────────────────────────────────
   const [livePartial, setLivePartial] = useState('');
+  const [micError, setMicError] = useState<string | null>(null);
   const [heardLog, setHeardLog] = useState<{ text: string; confidence: number; matchedPhrase: string | null; at: number }[]>([]);
   useEffect(() => {
     if (!enabled) return;
     let dead = false;
     const tick = async () => {
-      const [partial, log] = await Promise.all([
+      const [partial, log, mic] = await Promise.all([
         window.kickpulseDesktop.voice.getLivePartial(),
         window.kickpulseDesktop.voice.getHeardLog(),
+        window.kickpulseDesktop.voice.getMicError(),
       ]);
       if (dead) return;
       setLivePartial(partial);
       setHeardLog(log);
+      setMicError(mic);
     };
     tick();
     const id = setInterval(tick, 500);
@@ -246,7 +149,7 @@ export default function VoiceCommandsPage() {
 
   // Own tab vs. Settings (2026-10-24, direct request) — the command list
   // used to live below every global setting, so seeing what you'd already
-  // set up meant scrolling past the whole Listening/Model/Live Captions
+  // set up meant scrolling past the whole settings
   // block every time. Commands is the default tab so opening this page
   // goes straight to "what do I have set up" instead.
   const [tab, setTab] = useState<'commands' | 'settings'>('commands');
@@ -313,13 +216,29 @@ export default function VoiceCommandsPage() {
       subtitle="Say a phrase to run any Pulse Engine action. Speech is recognized on this PC."
       actions={<Button onClick={() => window.kickpulseDesktop.openExternal(`${WEBSITE}/pulse-engine`)}><ExternalLink size={14} />Open full Pulse Engine</Button>}
     >
-      <Row label="Voice Commands" hint="Listens in the background while on. Only a matched phrase is sent to KickPulse, unless Live Captions is on (Settings tab below).">
+      <Row label="Voice Commands" hint="Listens in the background while on. Only a matched phrase is sent to KickPulse.">
         <Toggle checked={enabled} onChange={toggleEnabled} />
       </Row>
 
+      {modelReady === false && (
+        <Section title="One download first" style={{ marginTop: 14 }}>
+          <p style={{ fontSize: 13, color: COLORS.textDim, margin: '0 0 12px' }}>
+            Voice Commands needs a speech model (about 40 MB). It stays on this PC.
+          </p>
+          <Button variant="primary" onClick={downloadModel} disabled={downloadPct != null}>
+            <Download size={14} />{downloadPct != null ? `Downloading… ${downloadPct}%` : 'Download speech model'}
+          </Button>
+        </Section>
+      )}
+      {enabled && micError && (
+        <Section style={{ marginTop: 14, borderColor: 'rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.06)', fontSize: 13, color: COLORS.warn }}>
+          {micError}
+        </Section>
+      )}
+
       <div style={{ marginTop: 14, marginBottom: 18 }}>
         <Tabs value={tab} onChange={setTab} options={[
-          { value: 'commands', label: 'Voice Commands' },
+          { value: 'commands', label: `Commands (${rules.length})` },
           { value: 'settings', label: 'Settings' },
         ]} />
       </div>
@@ -327,9 +246,9 @@ export default function VoiceCommandsPage() {
       {tab === 'commands' && (
         <>
           {enabled && (
-            <Section title="Live monitor" right={<span style={{ fontSize: 12, color: COLORS.textFaint }}>confirms recognition is actually working</span>}>
+            <Section title="Live monitor" right={<span style={{ fontSize: 12, color: COLORS.textFaint }}>what it's hearing right now</span>}>
               <div style={{ fontSize: 14, color: livePartial ? COLORS.text : COLORS.textFaint, fontStyle: livePartial ? 'normal' : 'italic', marginBottom: 10, minHeight: 20 }}>
-                {livePartial || 'listening…'}
+                {livePartial || (micError ? 'not hearing anything' : 'listening…')}
               </div>
               {heardLog.length === 0 ? (
                 <EmptyState title="Nothing heard yet" body="Say something — a transcript will show up here within a moment." />
@@ -416,85 +335,17 @@ export default function VoiceCommandsPage() {
             </Section>
           )}
 
-          <Section title="Model" right={<span style={{ fontSize: 12, color: COLORS.textFaint }}>Small — the only size offered, since this only ever matches a short phrase list</span>}>
-            <Row label="Status">
-              {downloadPct != null ? (
-                <span style={{ color: COLORS.textDim }}>Downloading… {downloadPct}%</span>
-              ) : modelReady ? (
-                <span style={{ color: COLORS.success }}>Downloaded, ready to use</span>
-              ) : (
-                <Button onClick={downloadModel}><Download size={14} />Download model</Button>
-              )}
-            </Row>
-            <Row label="Vocabulary" hint="Strict = much higher accuracy on your own phrases, can't make out anything else (including live captions of arbitrary speech). Open = hears anything, slightly less accurate on your own phrases.">
+          <Section title="Recognition">
+            <Row label="Vocabulary" hint="Strict listens only for your own phrases and gets them right more often. Open hears everything you say.">
               <Toggle checked={strictVocabulary} onChange={changeStrictVocabulary} label={strictVocabulary ? 'Strict phrase matching' : 'Open vocabulary'} />
             </Row>
-            <Row label="Recognition words" hint="Extra names/slang/stream-specific words, one per line — improves accuracy, never trigger anything on their own unless a command is also bound to that exact phrase." align="flex-start">
+            <Row label="Recognition words" hint="Names or slang from your phrases that it keeps mishearing, one per line. Used with Strict." align="flex-start">
               <TextInput value={recognitionWordsText} onChange={(v) => { setRecognitionWordsText(v); setWordsSaved(false); }} multiline
                 placeholder={'e.g.\nherbalsalad\ngigachad\nkickpulse'} />
               <div style={{ marginTop: 6 }}>
                 <Button onClick={saveRecognitionWords} disabled={wordsSaved}>{wordsSaved ? 'Saved' : 'Save words'}</Button>
               </div>
             </Row>
-          </Section>
-
-          <Section title="Live Captions" right={<span style={{ fontSize: 12, color: COLORS.textFaint }}>on-stream OBS widget</span>}>
-            <Row label="Stream to widget" hint="Sends recognized text to your Live Captions OBS widget, if you've added one. Separate from Voice Commands matching itself.">
-              <Toggle checked={liveCaptionsEnabled} onChange={changeLiveCaptions} />
-            </Row>
-            <Row label="Engine" hint="Captions run on a different, more accurate engine than Voice Commands above (whisper.cpp instead of Vosk) — Vosk's grammar is the wrong tool for hearing arbitrary speech. Captions arrive in short batches a few seconds behind, not word-by-word — a real, accepted tradeoff of this engine, not a bug.">
-              <Select value={captionsModel} onChange={(v) => changeCaptionsModel(v as WhisperModelKey)}
-                options={CAPTIONS_MODEL_OPTIONS.map((m) => ({ value: m.value, label: `${m.label} — ${m.hint}` }))} />
-            </Row>
-            <Row label="Status">
-              {captionsDownloadPct != null ? (
-                <span style={{ color: COLORS.textDim }}>Downloading… {captionsDownloadPct}%</span>
-              ) : captionsModelReady ? (
-                <span style={{ color: COLORS.success }}>Downloaded, ready to use</span>
-              ) : (
-                <Button onClick={downloadCaptionsModel}><Download size={14} />Download {CAPTIONS_MODEL_OPTIONS.find((m) => m.value === captionsModel)?.label} model</Button>
-              )}
-            </Row>
-            <Row label="Live compare monitor" hint="While on, EVERYTHING you say runs through both Base and Small continuously, side by side — no button to press per sentence, just talk normally. Separate from the Engine setting above, which is what actually powers the real OBS widget.">
-              <Toggle checked={compareModeEnabled} onChange={toggleCompareMode} />
-            </Row>
-            {compareError && (
-              <div style={{ fontSize: 12, color: '#fca5a5', marginTop: 4 }}>
-                {compareError}
-                {compareMissing.length > 0 && (
-                  <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
-                    {compareMissing.includes('base') && <Button onClick={downloadMissingCompareModel('base')}><Download size={14} />Download Base</Button>}
-                    {compareMissing.includes('small') && <Button onClick={downloadMissingCompareModel('small')}><Download size={14} />Download Small</Button>}
-                  </div>
-                )}
-              </div>
-            )}
-            {compareModeEnabled && (
-              <div style={{ display: 'flex', gap: 10, marginTop: 10 }}>
-                {(['base', 'small'] as WhisperModelKey[]).map((key) => (
-                  <div key={key} style={{ flex: 1, background: 'rgba(0,0,0,0.3)', border: `1px solid ${COLORS.border}`, borderRadius: 10, padding: '10px 12px', minHeight: 180, maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, color: COLORS.textFaint }}>
-                      {CAPTIONS_MODEL_OPTIONS.find((m) => m.value === key)?.label}
-                    </div>
-                    {compareLog.length === 0 ? (
-                      <span style={{ fontSize: 12, color: COLORS.textFaint, fontStyle: 'italic' }}>listening… say something</span>
-                    ) : (
-                      compareLog.map((entry, i) => {
-                        const r = entry.results.find((x) => x.model === key);
-                        return (
-                          <div key={i} style={{ fontSize: 13, color: COLORS.text }}>
-                            <span style={{ color: COLORS.textFaint, fontFamily: 'monospace', fontSize: 11, marginRight: 6 }}>
-                              {new Date(entry.at).toLocaleTimeString()}
-                            </span>
-                            "{r?.text}" <span style={{ color: COLORS.textFaint, fontSize: 11 }}>({((r?.ms ?? 0) / 1000).toFixed(1)}s)</span>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
           </Section>
         </>
       )}

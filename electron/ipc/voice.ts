@@ -5,14 +5,12 @@ import { ipcMain } from 'electron';
 import { reportVoiceEnabled } from '../api';
 import { loadConfig, saveConfig } from '../store';
 import {
-  startVoiceListening, stopVoiceListening, setVoiceInputDevice, isVoiceListening, registerVoiceIpc,
+  startVoiceListening, stopVoiceListening, setVoiceInputDevice, isVoiceListening, registerVoiceIpc, getMicError,
 } from '../voice-window';
 import {
-  getHeardLog, getCachedPhrases, getLivePartialText, invalidateRecognizer, ensureModelDownloaded,
+  getHeardLog, getLivePartialText, invalidateRecognizer, ensureModelDownloaded,
   isModelReady,
 } from '../voiceCommands';
-import { configureWhisperCaptions, setWhisperCaptionsEnabled, setCompareModeEnabled, getCompareLog } from '../whisperCaptions';
-import { isWhisperModelReady, downloadWhisperModel, type WhisperModelKey } from '../whisperModels';
 
 // setVoiceEnabled — extracted from the 'voice:set-enabled' IPC handler
 // (2026-10-27) so the new voice.setEnabled WS case (the Stream Deck plugin's
@@ -58,8 +56,7 @@ export function registerVoiceSettingsIpc(): void {
     return {
       enabled: cfg.voiceEnabled, inputDeviceId: cfg.voiceInputDeviceId,
       strictVocabulary: cfg.voiceStrictVocabulary,
-      recognitionWords: cfg.voiceRecognitionWords, liveCaptionsEnabled: cfg.voiceLiveCaptionsEnabled,
-      captionsModel: cfg.voiceCaptionsModel,
+      recognitionWords: cfg.voiceRecognitionWords,
     };
   });
   ipcMain.handle('voice:set-enabled', (_e, enabled: boolean) => setVoiceEnabled(enabled));
@@ -78,11 +75,6 @@ export function registerVoiceSettingsIpc(): void {
     invalidateRecognizer();
     return { ok: true };
   });
-  ipcMain.handle('voice:set-live-captions-enabled', (_e, enabled: boolean) => {
-    saveConfig({ voiceLiveCaptionsEnabled: enabled });
-    setWhisperCaptionsEnabled(enabled);
-    return { ok: true };
-  });
   ipcMain.handle('voice:is-model-ready', () => isModelReady());
   ipcMain.handle('voice:download-model', async (e) => {
     try {
@@ -92,46 +84,7 @@ export function registerVoiceSettingsIpc(): void {
       return { ok: false, error: err?.message || String(err) };
     }
   });
-  // ----- Live Captions model (whisper.cpp, separate from Voice Commands'
-  // own Vosk model above — see electron/whisperCaptions.ts) -----
-  ipcMain.handle('voice:set-captions-model', (_e, key: WhisperModelKey) => {
-    saveConfig({ voiceCaptionsModel: key });
-    configureWhisperCaptions(key);
-    return { ok: true };
-  });
-  ipcMain.handle('voice:is-whisper-model-ready', (_e, key: WhisperModelKey) => isWhisperModelReady(key));
-  ipcMain.handle('voice:download-whisper-model', async (e, key: WhisperModelKey) => {
-    try {
-      await downloadWhisperModel(key, (pct) => e.sender.send('voice:download-whisper-progress', pct));
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || String(err) };
-    }
-  });
   ipcMain.handle('voice:get-heard-log', () => getHeardLog());
   ipcMain.handle('voice:get-live-partial', () => getLivePartialText());
-  ipcMain.handle('voice:get-phrases', () => getCachedPhrases());
-
-  // Live model comparison monitor (2026-11-06, direct request: "I want to
-  // see the live monitor... able to actively test without pressing some
-  // stupid button") — once switched on, every real spoken utterance runs
-  // through BOTH whisper.cpp caption models continuously; the renderer
-  // polls getCompareLog() the same way it already polls getHeardLog()/
-  // getLivePartial() for Voice Commands' own live monitor. Needs the mic
-  // actually flowing (electron/voice-window.ts), which otherwise only
-  // happens while Voice Commands itself is on — so turning this on starts
-  // listening if it wasn't already running, and turning it off only stops
-  // listening if Voice Commands itself isn't also relying on it.
-  ipcMain.handle('voice:set-compare-mode', (_e, enabled: boolean) => {
-    if (enabled) {
-      const missing = (['base', 'small'] as WhisperModelKey[]).filter((k) => !isWhisperModelReady(k));
-      if (missing.length) return { ok: false, error: 'missing-models', missing };
-    }
-    setCompareModeEnabled(enabled);
-    const shouldListen = enabled || loadConfig().voiceEnabled;
-    if (shouldListen && !isVoiceListening()) startVoiceListening(loadConfig().voiceInputDeviceId);
-    else if (!shouldListen && isVoiceListening()) stopVoiceListening();
-    return { ok: true };
-  });
-  ipcMain.handle('voice:get-compare-log', () => getCompareLog());
+  ipcMain.handle('voice:get-mic-error', () => getMicError());
 }

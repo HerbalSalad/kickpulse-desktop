@@ -5,25 +5,22 @@
 // overlay-window.ts's own "created once, left running" shape, except this
 // window is NEVER shown at all.
 //
-// Every raw PCM frame this window streams up ALSO reaches
-// electron/whisperCaptions.ts (2026-11-06) — a second, independent
-// consumer for Live Captions specifically, since Vosk is the wrong tool for
-// open-vocabulary speech (see that file's own header). It's a genuine no-op
-// whenever Live Captions is off, so a streamer who only wants Voice
-// Commands pays zero extra cost for it.
-//
 // Only created when Voice Commands is actually turned on (lazy — nothing
 // is downloaded or loaded into memory for a streamer who never touches
 // this feature), and destroyed when turned off.
 import { BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 import { handleAudioFrame, startPolling, stopPolling } from './voiceCommands';
-import { handleCaptionAudioFrame, configureWhisperCaptions, setWhisperCaptionsEnabled, teardownWhisperCaptions } from './whisperCaptions';
-import { loadConfig } from './store';
 
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
 
 let voiceWindow: BrowserWindow | null = null;
+// Why the mic can't be heard right now, or null while it's fine.
+let micError: string | null = null;
+
+export function getMicError(): string | null {
+  return micError;
+}
 
 export function isVoiceListening(): boolean {
   return !!voiceWindow;
@@ -64,14 +61,11 @@ export function startVoiceListening(preferredInputDeviceId: string | null): void
   win.on('closed', () => { voiceWindow = null; });
 
   startPolling();
-  const cfg = loadConfig();
-  configureWhisperCaptions(cfg.voiceCaptionsModel);
-  setWhisperCaptionsEnabled(cfg.voiceLiveCaptionsEnabled);
 }
 
 export function stopVoiceListening(): void {
   stopPolling();
-  teardownWhisperCaptions();
+  micError = null;
   if (!voiceWindow) return;
   voiceWindow.destroy();
   voiceWindow = null;
@@ -85,13 +79,11 @@ export function setVoiceInputDevice(deviceId: string | null): void {
 // window ever actually sends this channel. Each frame is a plain
 // ArrayBuffer of 16-bit PCM samples (src/VoiceApp.tsx) — wrapped into a
 // real Node Buffer here since that's what vosk-koffi's acceptWaveform
-// expects, and handed to BOTH consumers: voiceCommands.ts (Vosk, Voice
-// Commands matching) and whisperCaptions.ts (Live Captions — a cheap
-// synchronous no-op whenever that's turned off).
+// expects.
 export function registerVoiceIpc(): void {
+  ipcMain.on('voice:mic-error', (_e, message: string | null) => { micError = message; });
   ipcMain.on('voice:audio-frame', (_e, frame: ArrayBuffer) => {
     const buffer = Buffer.from(frame);
     handleAudioFrame(buffer).catch((err) => console.error('[voice] handleAudioFrame error:', err?.message || err));
-    handleCaptionAudioFrame(buffer);
   });
 }

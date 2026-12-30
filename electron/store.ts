@@ -35,8 +35,6 @@ const DEFAULTS: DesktopConfig = {
   voiceInputDeviceId: null,
   voiceStrictVocabulary: false,
   voiceRecognitionWords: [],
-  voiceLiveCaptionsEnabled: false,
-  voiceCaptionsModel: 'small',
 };
 
 function configPath(): string {

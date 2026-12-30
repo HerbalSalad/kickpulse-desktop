@@ -8,7 +8,7 @@
   "scripts": {
     "postinstall": "install-electron",
     "dev": "node scripts/dev.js",
-    "build:electron": "tsc -p electron/tsconfig.build.json",
+    "build:electron": "node -e \"fs.rmSync('dist-electron',{recursive:true,force:true})\" && tsc -p electron/tsconfig.build.json",
     "build": "npm run build:electron && vite build",
     "typecheck": "tsc -p electron/tsconfig.json --noEmit && tsc -p tsconfig.json --noEmit",
     "start": "npm run build && electron .",

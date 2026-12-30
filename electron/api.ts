@@ -290,7 +290,7 @@ export function reportLightReactions(apiKey: string, reactions: { id: string; na
 }
 
 // Voice Commands (2026-10-23) — the website's /pulse-rules/targets/
-// voice-phrases, /pulse-rules/voice-trigger, and /pulse-rules/voice-caption
+// voice-phrases and /pulse-rules/voice-trigger
 // (routes/pulseRules.js), Premium-gated (same gate as Pulse Engine itself —
 // see lib/desktopOnlyActions.js on the website). fetchVoicePhrases is polled
 // periodically by electron/voiceCommands.ts so this app knows what to
@@ -299,8 +299,6 @@ export function reportLightReactions(apiKey: string, reactions: { id: string; na
 // page or the generic Pulse Engine trigger editor); reportVoiceTrigger is
 // called the moment local recognition matches one of them — never raw
 // audio or a full transcript, only the specific phrase that matched.
-// reportVoiceCaption streams recognized text for the Live Captions OBS
-// widget, only ever called while that's explicitly turned on.
 export interface VoicePhraseDTO {
   id: string;
   phrase: string;
@@ -315,12 +313,6 @@ export function reportVoiceTrigger(apiKey: string, phrase: string): Promise<{ ok
   return request<{ ok: boolean }>('/pulse-rules/voice-trigger', apiKey, {
     method: 'POST',
     body: JSON.stringify({ phrase }),
-  });
-}
-export function reportVoiceCaption(apiKey: string, text: string, isFinal: boolean): Promise<{ ok: boolean }> {
-  return request<{ ok: boolean }>('/pulse-rules/voice-caption', apiKey, {
-    method: 'POST',
-    body: JSON.stringify({ text, isFinal }),
   });
 }
 

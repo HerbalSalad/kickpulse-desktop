@@ -83,21 +83,8 @@ declare global {
     voiceInputDeviceId: string | null;
     voiceStrictVocabulary: boolean;
     voiceRecognitionWords: string[];
-    voiceLiveCaptionsEnabled: boolean;
-    voiceCaptionsModel: WhisperModelKey;
   }
 
-  // whisper.cpp model powering Live Captions specifically — see
-  // electron/whisperModels.ts. Voice Commands' own Vosk model has no size
-  // choice any more (2026-11-06, Small only — see electron/voiceModels.ts).
-  type WhisperModelKey = 'base' | 'small';
-  interface VoicePhraseInfo {
-    id: string;
-    phrase: string;
-    matchMode: 'contains' | 'exact';
-    minConfidence: number;
-    triggerImmediately: boolean;
-  }
 
   type LightProvider = 'wled' | 'hue' | 'govee' | 'elgato' | 'magichome';
 
@@ -469,26 +456,18 @@ declare global {
       voice: {
         getSettings: () => Promise<{
           enabled: boolean; inputDeviceId: string | null;
-          strictVocabulary: boolean; recognitionWords: string[]; liveCaptionsEnabled: boolean;
-          captionsModel: WhisperModelKey;
+          strictVocabulary: boolean; recognitionWords: string[];
         }>;
         setEnabled: (enabled: boolean) => Promise<{ ok: boolean; needsModelDownload?: boolean }>;
         setInputDevice: (deviceId: string | null) => Promise<{ ok: boolean }>;
         setStrictVocabulary: (strict: boolean) => Promise<{ ok: boolean }>;
         setRecognitionWords: (words: string[]) => Promise<{ ok: boolean }>;
-        setLiveCaptionsEnabled: (enabled: boolean) => Promise<{ ok: boolean }>;
         isModelReady: () => Promise<boolean>;
         downloadModel: () => Promise<{ ok: boolean; error?: string }>;
         onDownloadProgress: (cb: (pct: number) => void) => () => void;
-        setCaptionsModel: (key: WhisperModelKey) => Promise<{ ok: boolean }>;
-        isWhisperModelReady: (key: WhisperModelKey) => Promise<boolean>;
-        downloadWhisperModel: (key: WhisperModelKey) => Promise<{ ok: boolean; error?: string }>;
-        onDownloadWhisperProgress: (cb: (pct: number) => void) => () => void;
         getHeardLog: () => Promise<{ text: string; confidence: number; matchedPhrase: string | null; at: number }[]>;
         getLivePartial: () => Promise<string>;
-        getPhrases: () => Promise<VoicePhraseInfo[]>;
-        setCompareMode: (enabled: boolean) => Promise<{ ok: boolean; error?: string; missing?: WhisperModelKey[] }>;
-        getCompareLog: () => Promise<{ at: number; results: { model: WhisperModelKey; text: string; ms: number }[] }[]>;
+        getMicError: () => Promise<string | null>;
       };
 
       openExternal: (url: string) => Promise<void>;

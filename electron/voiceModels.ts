@@ -1,14 +1,6 @@
 // electron/voiceModels.ts — downloading/managing the real Vosk model used
-// for Voice Commands (2026-10-23; collapsed to Small-only 2026-11-06 —
-// direct decision after confirming Live Captions' whisper.cpp engine is
-// the one that actually needed accuracy. Voice Commands only ever matches
-// a short, closed phrase list, which is exactly Small's strict-grammar
-// mode's strength — Medium/Large/Extra Large just cost more RAM/CPU for
-// open-vocabulary accuracy this feature never uses, and Medium's own
-// "-lgraph" lazy-graph tradeoff made it feel laggy live for no benefit
-// here). Separate from voiceCommands.ts's own recognition logic so the
-// "is it downloaded, download it" concerns don't tangle with the actual
-// recognizer/matching code.
+// for Voice Commands. Only the Small model: it's plenty for a short
+// list of phrases, and bigger ones cost much more memory.
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -63,6 +55,15 @@ function extractZip(zipPath: string, destRoot: string): Promise<void> {
       zipfile.on('error', reject);
     });
   });
+}
+
+/** Live Captions was removed; take back the space its models used (up to 520 MB). */
+export function removeOldCaptionModels(): void {
+  const dir = path.join(app.getPath('userData'), 'whisper-models');
+  try {
+    for (const f of ['ggml-base.en-q5_1.bin', 'ggml-small.en.bin']) fs.rmSync(path.join(dir, f), { force: true });
+    fs.rmdirSync(dir);
+  } catch { /* already gone, or something else is in there */ }
 }
 
 let running: Promise<void> | null = null;
