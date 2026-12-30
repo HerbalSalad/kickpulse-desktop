@@ -31,7 +31,7 @@
 // the full HTTP/1.0 workaround, that's a genuine follow-up, not assumed
 // fixed here.
 
-import os from 'node:os';
+import { sweepLan } from './net-scan';
 
 export interface ElgatoTestResult {
   ok: boolean;
@@ -70,22 +70,10 @@ export async function testElgato(ip: string): Promise<ElgatoTestResult> {
 export interface ElgatoDiscoveryResult {
   ip: string;
   name: string;
+  id?: string; // its serial number
 }
 
-function localSubnetBase(): string | null {
-  const nets = os.networkInterfaces();
-  for (const name of Object.keys(nets)) {
-    for (const net of nets[name] ?? []) {
-      if (net.family === 'IPv4' && !net.internal) {
-        const parts = net.address.split('.');
-        if (parts.length === 4) return parts.slice(0, 3).join('.');
-      }
-    }
-  }
-  return null;
-}
-
-async function probeElgatoAt(ip: string, timeoutMs: number): Promise<ElgatoDiscoveryResult | null> {
+export async function identifyElgato(ip: string, timeoutMs = 700): Promise<ElgatoDiscoveryResult | null> {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -97,7 +85,7 @@ async function probeElgatoAt(ip: string, timeoutMs: number): Promise<ElgatoDisco
     // self-identifying field" reasoning wled.ts's own info.brand check
     // uses, adapted to this endpoint's own documented fields.
     if (!info?.productName && !info?.displayName) return null;
-    return { ip, name: String(info?.displayName || info?.productName || ip) };
+    return { ip, name: String(info?.displayName || info?.productName || ip), id: info.serialNumber ? String(info.serialNumber) : undefined };
   } catch {
     return null;
   } finally {
@@ -105,20 +93,8 @@ async function probeElgatoAt(ip: string, timeoutMs: number): Promise<ElgatoDisco
   }
 }
 
-export async function discoverElgatoDevices(onProgress?: (scanned: number, total: number) => void): Promise<ElgatoDiscoveryResult[]> {
-  const base = localSubnetBase();
-  if (!base) throw new Error("Couldn't determine your network's address range");
-  const addrs = Array.from({ length: 254 }, (_, i) => `${base}.${i + 1}`);
-  const BATCH = 24;
-  const TIMEOUT_MS = 700;
-  const found: ElgatoDiscoveryResult[] = [];
-  for (let i = 0; i < addrs.length; i += BATCH) {
-    const batch = addrs.slice(i, i + BATCH);
-    const results = await Promise.all(batch.map((ip) => probeElgatoAt(ip, TIMEOUT_MS)));
-    for (const r of results) if (r) found.push(r);
-    onProgress?.(Math.min(i + BATCH, addrs.length), addrs.length);
-  }
-  return found;
+export function discoverElgatoDevices(onProgress?: (scanned: number, total: number) => void): Promise<ElgatoDiscoveryResult[]> {
+  return sweepLan((ip) => identifyElgato(ip), onProgress);
 }
 
 export interface ElgatoState {

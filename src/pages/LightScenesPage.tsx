@@ -8,7 +8,7 @@
 // comment for the full reasoning.
 import { useEffect, useState } from 'react';
 import { Sun, Plus, Trash2, Pencil, Check } from 'lucide-react';
-import { Page, Section, Row, TextInput, Button, IconButton, EmptyState, COLORS } from '../components/ui';
+import { Page, Loading, Section, Row, TextInput, Button, IconButton, EmptyState, COLORS } from '../components/ui';
 import { TargetMapEditor, emptyTarget, ColorChips } from '../components/LightTargetEditor';
 
 // One chip per distinct color/state actually set in this scene — capped so a
@@ -72,7 +72,7 @@ export default function LightScenesPage() {
     await load();
   };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   const activeScene = scenes.find((s) => s.id === activeId);
 
@@ -80,7 +80,7 @@ export default function LightScenesPage() {
     <Page
       title="Light Scenes"
       icon={<Sun size={22} color={COLORS.accent} />}
-      subtitle="The baseline mood your lights sit at — applied the moment the app opens, and restored automatically after any Light Reaction finishes."
+      subtitle="How your lights normally look. Applied when the app opens, and again after each Light Reaction."
     >
       {!editing ? (
         <>

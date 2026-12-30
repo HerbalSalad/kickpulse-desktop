@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import ErrorBoundary from './components/ErrorBoundary';
 import TitleBar from './components/TitleBar';
-import Sidebar from './components/Sidebar';
+import Sidebar, { NAV_ITEMS } from './components/Sidebar';
 import DashboardPage from './pages/DashboardPage';
 import SettingsPage from './pages/SettingsPage';
 import ConnectionsPage from './pages/ConnectionsPage';
@@ -14,7 +14,7 @@ import LightReactionsPage from './pages/LightReactionsPage';
 import VoiceCommandsPage from './pages/VoiceCommandsPage';
 import WidgetsPage from './pages/WidgetsPage';
 import WidgetEditorPage from './pages/WidgetEditorPage';
-import ComingSoonPage from './pages/ComingSoonPage';
+import ConnectAccountPage from './pages/ConnectAccountPage';
 import OverlayStudioPage from './pages/OverlayStudioPage';
 import AlertStudioPage from './pages/AlertStudioPage';
 import WidgetStudioPage from './pages/WidgetStudioPage';
@@ -27,6 +27,32 @@ import ChatAlertsPage from './pages/ChatAlertsPage';
 import ModerationPage from './pages/ModerationPage';
 import CommunityBansPage from './pages/CommunityBansPage';
 
+// Pages that work without an account…
+const LOCAL_PAGES: Record<string, ComponentType> = {
+  settings: SettingsPage,
+  obs: ObsControlPage,
+  'overlay-display': OverlayDisplayPage,
+  'local-media': LocalMediaPage,
+  devices: DevicesPage,
+  'light-scenes': LightScenesPage,
+  'light-reactions': LightReactionsPage,
+};
+// …and those that need one (as do Widgets and Connections, handled below).
+const ACCOUNT_PAGES: Record<string, ComponentType> = {
+  'overlay-studio': OverlayStudioPage,
+  'alert-studio': AlertStudioPage,
+  'widget-studio': WidgetStudioPage,
+  scenes: ScenesPage,
+  'pulse-engine': PulseEnginePage,
+  chatbot: ChatBotPage,
+  'clip-settings': ClipSettingsPage,
+  'stream-info': StreamInfoPage,
+  'chat-alerts': ChatAlertsPage,
+  moderation: ModerationPage,
+  'community-bans': CommunityBansPage,
+  'voice-commands': VoiceCommandsPage,
+};
+
 export default function App() {
   const [active, setActive] = useState('dashboard');
   const [editingWidgetKey, setEditingWidgetKey] = useState<string | null>(null);
@@ -34,7 +60,7 @@ export default function App() {
 
   useEffect(() => {
     window.kickpulseDesktop.getStatus().then(setStatus);
-    window.kickpulseDesktop.onStatus(setStatus);
+    return window.kickpulseDesktop.onStatus(setStatus);
   }, []);
 
   const select = (id: string) => {
@@ -51,6 +77,25 @@ export default function App() {
 
   const me = status?.me;
   const connected = !!status?.connected;
+  const openSettings = () => select('settings');
+
+  const renderPage = () => {
+    if (active === 'dashboard') return <DashboardPage onOpenSettings={openSettings} />;
+    const LocalPage = LOCAL_PAGES[active];
+    if (LocalPage) return <LocalPage />;
+    if (!me) {
+      const item = NAV_ITEMS.find((n) => n.id === active);
+      return item && <ConnectAccountPage item={item} status={status} onOpenSettings={openSettings} />;
+    }
+    if (active === 'connections') return <ConnectionsPage userId={me.userId} />;
+    if (active === 'widgets') {
+      return editingWidgetKey
+        ? <WidgetEditorPage widgetKey={editingWidgetKey} userId={me.userId || ''} isPremium={!!me.isPremium} onBack={() => setEditingWidgetKey(null)} />
+        : <WidgetsPage isPremium={!!me.isPremium} onOpen={setEditingWidgetKey} />;
+    }
+    const AccountPage = ACCOUNT_PAGES[active];
+    return AccountPage && <AccountPage />;
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', overflow: 'hidden', background: '#0b0b10', color: '#fff' }}>
@@ -65,90 +110,7 @@ export default function App() {
           already on a page (no nav change to remount it) — jump to the
           dashboard, a page with no per-page state of its own to break. */}
       <ErrorBoundary key={active} onReset={() => select('dashboard')}>
-        {active === 'dashboard' && <DashboardPage />}
-        {active === 'settings' && <SettingsPage />}
-        {active === 'connections' && <ConnectionsPage userId={me?.userId || null} />}
-
-        {active === 'widgets' &&
-          (editingWidgetKey ? (
-            <WidgetEditorPage
-              widgetKey={editingWidgetKey}
-              userId={me?.userId || ''}
-              isPremium={!!me?.isPremium}
-              onBack={() => setEditingWidgetKey(null)}
-            />
-          ) : me ? (
-            <WidgetsPage isPremium={!!me.isPremium} onOpen={setEditingWidgetKey} />
-          ) : (
-            <ComingSoonPage
-              title="Widgets"
-              body="Connect your account on the Settings tab first — this needs to know which account's widgets to show."
-            />
-          ))}
-
-        {active === 'overlay-studio' && (
-          me ? <OverlayStudioPage /> : (
-            <ComingSoonPage title="Overlay Studio" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'alert-studio' && (
-          me ? <AlertStudioPage /> : (
-            <ComingSoonPage title="Alert Studio" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'widget-studio' && (
-          me ? <WidgetStudioPage /> : (
-            <ComingSoonPage title="Widget Studio" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'scenes' && (
-          me ? <ScenesPage /> : (
-            <ComingSoonPage title="Scenes" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'pulse-engine' && (
-          me ? <PulseEnginePage /> : (
-            <ComingSoonPage title="Pulse Engine" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'chatbot' && (
-          me ? <ChatBotPage /> : (
-            <ComingSoonPage title="Chat Bot" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'clip-settings' && (
-          me ? <ClipSettingsPage /> : (
-            <ComingSoonPage title="Clip Settings" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'stream-info' && (
-          me ? <StreamInfoPage /> : (
-            <ComingSoonPage title="Stream Info" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'chat-alerts' && (
-          me ? <ChatAlertsPage /> : (
-            <ComingSoonPage title="Chat Alerts" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'moderation' && (
-          me ? <ModerationPage /> : (
-            <ComingSoonPage title="Moderation" body="Connect your account on the Settings tab first." />
-          )
-        )}
-        {active === 'community-bans' && (
-          me ? <CommunityBansPage /> : (
-            <ComingSoonPage title="Community Bans" body="Connect your account on the Settings tab first." />
-          )
-        )}
-
-        {active === 'obs' && <ObsControlPage />}
-        {active === 'overlay-display' && <OverlayDisplayPage />}
-        {active === 'local-media' && <LocalMediaPage />}
-        {active === 'devices' && <DevicesPage />}
-        {active === 'light-scenes' && <LightScenesPage />}
-        {active === 'light-reactions' && <LightReactionsPage />}
-        {active === 'voice-commands' && <VoiceCommandsPage />}
+        {renderPage()}
       </ErrorBoundary>
       </main>
       </div>

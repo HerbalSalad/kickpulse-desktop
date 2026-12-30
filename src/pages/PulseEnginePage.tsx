@@ -16,11 +16,11 @@ import {
   Zap, Plus, Trash2, ChevronDown, ChevronUp, Sparkles, Pencil,
   Hourglass, SkipForward, X, ExternalLink,
 } from 'lucide-react';
-import { Page, Section, Button, IconButton, EmptyState, TextInput, NumberInput, Row, COLORS } from '../components/ui';
+import { Page, Loading, Section, Button, IconButton, TextInput, NumberInput, Row, COLORS } from '../components/ui';
+import { attempt } from '../lib/attempt';
 import PulseActionEditor, { PulseAction, describeAction, fmtDuration } from '../components/PulseActionEditor';
 import PulseTriggerEditor, { Trigger, describeTrigger, usePulseLookups } from '../components/PulseTriggerEditor';
-
-const WEBSITE = 'https://www.kickpulsebot.com';
+import { WEBSITE } from '../constants';
 
 interface Rule {
   id: string;
@@ -156,10 +156,10 @@ export default function PulseEnginePage() {
     return () => clearInterval(id);
   }, [jobs.list.length]);
 
-  const skipJob = async (id: string) => { await window.kickpulseDesktop.pulseRules.skipJob(id).catch(() => {}); loadJobs(); };
+  const skipJob = async (id: string) => { await attempt('Skipping the wait', () => window.kickpulseDesktop.pulseRules.skipJob(id)); loadJobs(); };
   const cancelJob = async (id: string) => {
     if (!window.confirm('Cancel this? The steps after the wait will NOT run.')) return;
-    await window.kickpulseDesktop.pulseRules.cancelJob(id).catch(() => {});
+    await attempt('Cancelling', () => window.kickpulseDesktop.pulseRules.cancelJob(id));
     loadJobs();
   };
 
@@ -208,29 +208,25 @@ export default function PulseEnginePage() {
   };
 
   const toggleRule = async (rule: Rule) => {
-    await window.kickpulseDesktop.pulseRules.update(rule.id, { enabled: !rule.enabled }).catch(() => {});
+    await attempt('Changing the rule', () => window.kickpulseDesktop.pulseRules.update(rule.id, { enabled: !rule.enabled }));
     loadRules();
   };
 
   const deleteRule = async (id: string) => {
     if (!window.confirm('Delete this rule?')) return;
-    await window.kickpulseDesktop.pulseRules.remove(id).catch(() => {});
+    await attempt('Deleting the rule', () => window.kickpulseDesktop.pulseRules.remove(id));
     loadRules();
   };
 
   if (!apiKeyReady) {
-    return (
-      <Page title="Pulse Engine" icon={<Zap size={22} color={COLORS.accent} />}>
-        <EmptyState title="Connect your account first" body="Pulse Engine needs your KickPulse account connected (Home tab → API key)." />
-      </Page>
-    );
+    return <Loading />;
   }
 
   return (
     <Page
       title="Pulse Engine"
       icon={<Zap size={22} color={COLORS.accent} />}
-      subtitle="WHEN this happens → THEN do this — including OBS scene/source control and smart lights, since this runs right here in the desktop app."
+      subtitle="WHEN something happens on stream, THEN do this: send chat, switch scenes, flash your lights and more."
       actions={<Button onClick={() => window.kickpulseDesktop.openExternal(`${WEBSITE}/pulse-engine`)}><ExternalLink size={14} />Open on website</Button>}
     >
       {loadError && (

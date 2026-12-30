@@ -39,6 +39,13 @@ export interface DesktopConfig {
   // a passwordless URL the way Meld's own WebChannel API is.
   obzidianUrl: string;
   obzidianPassword: string;
+  // Which broadcast software to connect to by itself on launch. OBS and
+  // Obzidian use the same protocol on the same default port, so at most one
+  // of them may be on per address — main.ts keeps it that way.
+  broadcastAutoConnect: { obs: boolean; obzidian: boolean; meld: boolean };
+  // Ctrl+Alt+J / Ctrl+Alt+S test shortcuts. Opt-in: they're system-wide, and
+  // on many keyboards Ctrl+Alt is AltGr — the key for typing letters like ś.
+  testHotkeysEnabled: boolean;
   // Which physical display hosts the always-on overlay window (2026-10-18)
   // — null = always follow whichever display Windows currently calls
   // primary. See electron/overlay-window.ts's own DisplayOption/
@@ -154,7 +161,7 @@ export interface LightScene {
 // A Reaction — a timed sequence that plays through (once, or looping) and
 // then hands control back to whichever Scene is currently active.
 export interface LightReactionStep {
-  durationMs: number; // how long this step holds before the next one plays; irrelevant/unused when there's only one step
+  durationMs: number; // how long this step holds before the next one plays, or before the lights go back to normal if it's the last
   targets: Record<string, LightPresetStepTarget>;
 }
 // playMode (2026-10-18 v2 — replaces the original plain `loop: boolean`).
@@ -163,9 +170,7 @@ export interface LightReactionStep {
 // once." 'timed' cycles the steps exactly like 'loop' does, but the
 // playback engine auto-stops it (and restores the active Light Scene, same
 // as any other end) once durationSeconds elapses, instead of requiring an
-// explicit Stop. Only meaningful for a multi-step reaction — same condition
-// the loop/once picker itself has always been shown under, since a single
-// step has nothing to cycle back to. A legacy saved reaction only ever has
+// explicit Stop. A legacy saved reaction only ever has
 // `loop: boolean` on disk (no `playMode`) — electron/light-reactions.ts's
 // listReactions() normalizes that shape on read, so this type describes
 // only the current, already-normalized shape the rest of the app sees.
@@ -183,6 +188,7 @@ export interface LightReaction {
 export interface HueBridgeConfig {
   bridgeIp: string;
   username: string; // the local API token Hue's own pairing flow returns
+  bridgeId?: string; // permanent id, used to find it again when its address changes
 }
 
 export interface LightDeviceConfig {
@@ -192,6 +198,7 @@ export interface LightDeviceConfig {
   // WLED, Govee, Elgato, and Magic Home/LuYa (2026-11-11) — all plain
   // IP-addressed local devices, same field for any of them.
   ip?: string;
+  hardwareId?: string; // permanent id, used to find it again when its address changes
   // Hue — which bridge (by ip, matched against hueBridges) and which light
   // id on that bridge (Hue's own numeric light id, as a string).
   bridgeIp?: string;
@@ -207,6 +214,7 @@ export interface LightState {
   provider: LightProvider;
   name: string;
   reachable: boolean;
+  stateUnknown?: boolean; // controllable, but its current state couldn't be read (Govee only)
   on: boolean;
   brightness: number; // 0-100
   color: string;       // hex, no #
@@ -293,6 +301,9 @@ export interface ObsSceneItemInfo {
 export interface ObsStatus {
   connected: boolean;
   connecting: boolean;
+  // Not connected, but trying again by itself in the background — e.g. the
+  // app was opened before the broadcast software was.
+  retrying?: boolean;
   currentScene: string | null;
   scenes: ObsSceneInfo[];
   error?: string;
@@ -351,6 +362,9 @@ export interface MeldEffectInfo {
 export interface MeldStatus {
   connected: boolean;
   connecting: boolean;
+  // Not connected, but trying again by itself in the background — e.g. the
+  // app was opened before the broadcast software was.
+  retrying?: boolean;
   currentSceneId: string | null;
   scenes: MeldSceneInfo[];
   layers: MeldLayerInfo[];

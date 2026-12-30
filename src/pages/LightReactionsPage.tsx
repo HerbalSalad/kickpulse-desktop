@@ -10,7 +10,7 @@
 // Scene/Reaction split.
 import { useEffect, useState } from 'react';
 import { Zap, Plus, Trash2, Pencil, Play, Square } from 'lucide-react';
-import { Page, Section, Row, TextInput, NumberInput, Button, IconButton, EmptyState, COLORS, Select } from '../components/ui';
+import { Page, Loading, Section, Row, TextInput, NumberInput, Button, IconButton, EmptyState, COLORS, Select } from '../components/ui';
 import { TargetMapEditor, emptyTarget, ColorChips } from '../components/LightTargetEditor';
 
 function emptyStep(): LightReactionStep {
@@ -48,7 +48,9 @@ export default function LightReactionsPage() {
     setRunningIds(running);
     setLoading(false);
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load().catch(() => setLoading(false)); }, []);
+  // Keeps the Play/Stop buttons right when a reaction ends by itself or chat starts one.
+  useEffect(() => window.kickpulseDesktop.onLightsRunningReactions(setRunningIds), []);
 
   const newReaction = () => setEditing({ id: '', name: '', playMode: 'once', steps: [emptyStep()] });
   const edit = (r: LightReaction) => setEditing(JSON.parse(JSON.stringify(r)));
@@ -90,13 +92,13 @@ export default function LightReactionsPage() {
     return `${stepWord} — plays once`;
   };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   return (
     <Page
       title="Light Reactions"
       icon={<Zap size={22} color={COLORS.accent} />}
-      subtitle="Timed, event-triggered lighting effects — Pulse Engine can fire any of these by name, and your Light Scene baseline comes back automatically when it ends."
+      subtitle="Short lighting effects for Pulse Engine to play. Your lights go back to their Light Scene when one ends."
     >
       {!editing ? (
         <>
@@ -150,14 +152,12 @@ export default function LightReactionsPage() {
                     </IconButton>
                   )}
                 </div>
-                {editing.steps.length > 1 && (
-                  <Row label="Hold for">
-                    <NumberInput value={Math.round((step.durationMs || 1000) / 100) / 10} min={0.1} step={0.1}
-                      onChange={(v) => setEditing({ ...editing, steps: editing.steps.map((s, x) => x === i ? { ...s, durationMs: Math.max(50, Math.round(v * 1000)) } : s) })}
-                      style={{ width: 80 }} />
-                    <span style={{ fontSize: 12, color: COLORS.textDim, marginLeft: 8 }}>seconds, then the next step</span>
-                  </Row>
-                )}
+                <Row label="Hold for">
+                  <NumberInput value={Math.round((step.durationMs || 1000) / 100) / 10} min={0.1} step={0.1}
+                    onChange={(v) => setEditing({ ...editing, steps: editing.steps.map((s, x) => x === i ? { ...s, durationMs: Math.max(50, Math.round(v * 1000)) } : s) })}
+                    style={{ width: 80 }} />
+                  <span style={{ fontSize: 12, color: COLORS.textDim, marginLeft: 8 }}>{i < editing.steps.length - 1 ? 'seconds, then the next step' : 'seconds'}</span>
+                </Row>
                 <TargetMapEditor targets={step.targets} devices={devices}
                   onChange={(targets) => setEditing({ ...editing, steps: editing.steps.map((s, x) => (x === i ? { ...s, targets } : s)) })} />
               </div>
@@ -167,26 +167,24 @@ export default function LightReactionsPage() {
             </Button>
           </div>
 
-          {editing.steps.length > 1 && (
-            <Row label="When it plays" hint="Plays through once, loops until stopped, or loops for a set amount of time">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Select value={editing.playMode} onChange={(v) => setEditing({ ...editing, playMode: v as LightReactionPlayMode })}
-                  options={[
-                    { value: 'once', label: 'Play once' },
-                    { value: 'loop', label: 'Loop until stopped' },
-                    { value: 'timed', label: 'Loop for a set time' },
-                  ]}
-                  style={{ width: 220 }} />
-                {editing.playMode === 'timed' && (
-                  <>
-                    <NumberInput value={editing.durationSeconds ?? 10} min={1} max={3600}
-                      onChange={(v) => setEditing({ ...editing, durationSeconds: v })} style={{ width: 80 }} />
-                    <span style={{ fontSize: 12, color: COLORS.textDim }}>seconds, then back to normal</span>
-                  </>
-                )}
-              </div>
-            </Row>
-          )}
+          <Row label="When it plays" hint="Plays through once, loops until stopped, or loops for a set amount of time">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Select value={editing.playMode} onChange={(v) => setEditing({ ...editing, playMode: v as LightReactionPlayMode })}
+                options={[
+                  { value: 'once', label: 'Play once' },
+                  { value: 'loop', label: 'Loop until stopped' },
+                  { value: 'timed', label: 'Loop for a set time' },
+                ]}
+                style={{ width: 220 }} />
+              {editing.playMode === 'timed' && (
+                <>
+                  <NumberInput value={editing.durationSeconds ?? 10} min={1} max={3600}
+                    onChange={(v) => setEditing({ ...editing, durationSeconds: v })} style={{ width: 80 }} />
+                  <span style={{ fontSize: 12, color: COLORS.textDim }}>seconds, then back to normal</span>
+                </>
+              )}
+            </div>
+          </Row>
 
           <Row label="Sound" hint="Optional — plays once when this reaction fires">
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

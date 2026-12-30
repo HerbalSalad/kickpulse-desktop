@@ -16,28 +16,8 @@
 // outright, same "not every user uses the same tool" reasoning Meld support
 // already established) under clearly distinct names.
 //
-// Deliberately NOT exported here: startAitumBacktrack/stopAitumBacktrack/
-// saveAitumBacktrack — Aitum Vertical is a real OBS plugin with no Obzidian
-// equivalent at all, so those three obs-client.ts exports have nothing to
-// mean against this connection.
+// Aitum Vertical (client.*AitumBacktrack) is an OBS plugin with no Obzidian
+// equivalent, so those calls mean nothing on this connection.
 import { createObsProtocolClient } from './obsProtocolClient';
 
-const client = createObsProtocolClient('Obzidian');
-
-export const onObzidianStatusChange = client.onStatusChange;
-export const getObzidianStatus = client.getStatus;
-export const connectObzidian = client.connect;
-export const disconnectObzidian = client.disconnect;
-export const obzidianSwitchScene = client.switchScene;
-export const obzidianGetSceneItems = client.getSceneItems;
-export const obzidianSetSceneItemEnabled = client.setSceneItemEnabled;
-export const obzidianToggleSourceVisible = client.toggleSourceVisible;
-export const obzidianGetSourceFilters = client.getSourceFilters;
-export const obzidianToggleSourceFilterEnabled = client.toggleSourceFilterEnabled;
-export const obzidianStartStream = client.startStream;
-export const obzidianStopStream = client.stopStream;
-export const obzidianStartRecord = client.startRecord;
-export const obzidianStopRecord = client.stopRecord;
-export const obzidianStartReplayBuffer = client.startReplayBuffer;
-export const obzidianStopReplayBuffer = client.stopReplayBuffer;
-export const obzidianSaveReplayBuffer = client.saveReplayBuffer;
+export const client = createObsProtocolClient('Obzidian');

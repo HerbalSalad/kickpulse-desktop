@@ -63,13 +63,19 @@ import WebSocket from 'ws';
 let socket: WebSocket | null = null;
 let meld: any = null;
 // Auto-reconnect (2026-11-01, reliability fix) — same reasoning and shape
-// as obs-client.ts's own lastUrl/explicitlyDisconnected/wasConnected/
-// reconnectTimer: an unexpected drop (Meld restarts/crashes) retries in the
-// background; an explicit disconnectMeld() call or a failed FIRST attempt
-// (bad URL/Meld not running) does not.
-let lastUrl: string | null = null;
-let explicitlyDisconnected = false;
-let wasConnected = false;
+// as obsProtocolClient.ts's own target/generation/reconnectTimer: an
+// unexpected drop (Meld restarts/crashes) retries in the background, and so
+// does connecting on launch before Meld is open; an explicit
+// disconnectMeld() call or a failed attempt from the Connect button does not.
+const RETRY_FIRST_MS = 3000;
+const RETRY_MAX_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+const NOTHING_LIVE = {
+  connected: false, connecting: false, currentSceneId: null,
+  scenes: [], layers: [], effects: [], streaming: false, recording: false,
+};
+let targetUrl: string | null = null;
+let generation = 0;
 let reconnectTimer: NodeJS.Timeout | null = null;
 
 function clearReconnectTimer(): void {
@@ -79,21 +85,24 @@ function clearReconnectTimer(): void {
   }
 }
 
-function scheduleReconnect(delayMs = 3000): void {
-  if (reconnectTimer || explicitlyDisconnected || !lastUrl) return;
+function scheduleReconnect(delayMs = RETRY_FIRST_MS): void {
+  if (reconnectTimer || !targetUrl) return;
+  setStatus({ retrying: true });
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    if (explicitlyDisconnected || !lastUrl) return;
-    connectMeld(lastUrl).catch(() => {
-      scheduleReconnect(Math.min(delayMs * 2, 30000));
-    });
+    retry(delayMs);
   }, delayMs);
 }
 
-let status: MeldStatus = {
-  connected: false, connecting: false, currentSceneId: null,
-  scenes: [], layers: [], effects: [], streaming: false, recording: false,
-};
+function retry(delayMs: number): void {
+  const url = targetUrl;
+  if (!url) return;
+  open(url, true).catch(() => {
+    if (targetUrl === url) scheduleReconnect(Math.min(delayMs * 2, RETRY_MAX_MS));
+  });
+}
+
+let status: MeldStatus = { ...NOTHING_LIVE };
 let listeners: Array<(s: MeldStatus) => void> = [];
 
 function setStatus(next: Partial<MeldStatus>): void {
@@ -165,68 +174,92 @@ function applySession(): void {
 }
 
 export async function connectMeld(url: string): Promise<void> {
-  await disconnectMeld();
-  lastUrl = url;
-  explicitlyDisconnected = false;
-  clearReconnectTimer();
-  setStatus({ connecting: true, error: undefined });
+  targetUrl = null; // a brand-new attempt — nothing to go back to if it fails
+  await open(url, false);
+}
 
+/** For connecting on launch: quietly keeps trying until Meld is opened. */
+export function connectMeldInBackground(url: string): void {
+  clearReconnectTimer();
+  targetUrl = url;
+  setStatus({ retrying: true });
+  retry(RETRY_FIRST_MS / 2);
+}
+
+function closeCurrent(): void {
+  const old = socket;
+  socket = null; // first, so its close event is recognised as stale
+  meld = null;
+  try { old?.close(); } catch { /* already gone */ }
+}
+
+// `quiet`: a background retry — see obsProtocolClient.ts's own open().
+async function open(url: string, quiet: boolean): Promise<void> {
+  const mine = ++generation;
+  clearReconnectTimer();
+  closeCurrent();
+  if (!quiet) setStatus({ ...NOTHING_LIVE, connecting: true, retrying: false, error: undefined });
+
+  let timeout: NodeJS.Timeout | undefined;
   try {
     const sock = new WebSocket(url);
-    await new Promise<void>((resolve, reject) => {
-      sock.onopen = () => resolve();
-      sock.onerror = (e: any) => reject(new Error(e?.message || "Couldn't reach Meld Studio"));
-    });
     socket = sock;
-
-    const { QWebChannel } = (await import('qwebchannel')).default as {
-      QWebChannel: new (sock: WebSocket, cb: (channel: any) => void) => any;
-    };
-    await new Promise<void>((resolve, reject) => {
-      // eslint-disable-next-line no-new
-      new QWebChannel(sock, (channel: any) => {
-        meld = channel.objects.meld;
-        if (!meld) {
-          reject(new Error("Meld Studio didn't expose its control object — check Settings → WebChannel API is enabled."));
-          return;
+    // One promise covers the whole handshake, so a close or a silence at any
+    // point fails the attempt instead of leaving it on "Connecting…".
+    const control = await new Promise<any>((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error('Timed out — Meld Studio never answered')), CONNECT_TIMEOUT_MS);
+      sock.onerror = (e: any) => reject(new Error(e?.message || "Couldn't reach Meld Studio"));
+      sock.onclose = () => {
+        reject(new Error('Meld Studio closed the connection'));
+        if (socket !== sock) return; // an old connection finishing up, not the current one
+        const wasConnected = status.connected;
+        closeCurrent();
+        setStatus({ ...NOTHING_LIVE });
+        if (wasConnected) scheduleReconnect();
+      };
+      sock.onopen = async () => {
+        try {
+          const { QWebChannel } = (await import('qwebchannel')).default as {
+            QWebChannel: new (sock: WebSocket, cb: (channel: any) => void) => any;
+          };
+          // eslint-disable-next-line no-new
+          new QWebChannel(sock, (channel: any) => {
+            if (channel.objects.meld) resolve(channel.objects.meld);
+            else reject(new Error("Meld Studio didn't expose its control object — check Settings → WebChannel API is enabled."));
+          });
+        } catch (err) {
+          reject(err);
         }
-        resolve();
-      });
+      };
     });
+    if (mine !== generation) throw new Error('Replaced by a newer connection attempt');
 
-    sock.onclose = () => {
-      meld = null;
-      setStatus({ connected: false, connecting: false, currentSceneId: null, scenes: [], layers: [], effects: [], streaming: false, recording: false });
-      if (wasConnected && !explicitlyDisconnected) {
-        wasConnected = false;
-        scheduleReconnect();
-      }
-    };
+    meld = control;
+    const live = (update: () => void) => () => { if (meld === control) update(); };
+    control.sessionChanged.connect(live(applySession));
+    control.isStreamingChanged.connect(live(() => setStatus({ streaming: !!control.isStreaming })));
+    control.isRecordingChanged.connect(live(() => setStatus({ recording: !!control.isRecording })));
 
-    meld.sessionChanged.connect(applySession);
-    meld.isStreamingChanged.connect(() => setStatus({ streaming: !!meld.isStreaming }));
-    meld.isRecordingChanged.connect(() => setStatus({ recording: !!meld.isRecording }));
-
+    targetUrl = url;
     applySession();
-    wasConnected = true;
-    setStatus({ connected: true, connecting: false, error: undefined, streaming: !!meld.isStreaming, recording: !!meld.isRecording });
+    setStatus({ connected: true, connecting: false, retrying: false, error: undefined, streaming: !!control.isStreaming, recording: !!control.isRecording });
   } catch (err: any) {
-    try { socket?.close(); } catch { /* already gone */ }
-    socket = null;
-    meld = null;
-    setStatus({ connected: false, connecting: false, error: err?.message || "Couldn't reach Meld Studio" });
+    if (mine === generation) {
+      closeCurrent();
+      setStatus({ ...NOTHING_LIVE, ...(quiet ? {} : { error: err?.message || "Couldn't reach Meld Studio" }) });
+    }
     throw err;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 export async function disconnectMeld(): Promise<void> {
-  explicitlyDisconnected = true;
-  wasConnected = false;
+  generation++;
+  targetUrl = null;
   clearReconnectTimer();
-  try { socket?.close(); } catch { /* already gone */ }
-  socket = null;
-  meld = null;
-  setStatus({ connected: false, connecting: false, currentSceneId: null, scenes: [], layers: [], effects: [], error: undefined, streaming: false, recording: false });
+  closeCurrent();
+  setStatus({ ...NOTHING_LIVE, retrying: false, error: undefined });
 }
 
 export async function switchScene(sceneId: string): Promise<void> {

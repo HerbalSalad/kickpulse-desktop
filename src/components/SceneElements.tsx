@@ -6,10 +6,7 @@
 // every accent, and the sacred-geometry shape engine are all real ports of
 // the exact same logic the website renders, adapted only where the website
 // itself is kind-aware (Alert Studio's StudioEventType) — those spots use
-// this app's own generic SceneFirePayload (sceneTokens.ts/studioTokens.ts
-// already bridge Alert Studio's own richer token vocabulary into that same
-// generic shape via payload.extraTokens, so one render path serves both
-// Scenes and Alert Studio here exactly as it does on the website).
+// this app's own generic SceneFirePayload instead (see sceneTokens.ts).
 //
 // 2026-10-15 rewrite — the PREVIOUS version of this file was a deliberately
 // simplified stand-in (see its own now-removed header): shapes rendered as a

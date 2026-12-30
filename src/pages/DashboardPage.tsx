@@ -137,7 +137,7 @@ function RowIconButton({ children, onClick, title, disabled, danger }: {
   );
 }
 
-export default function DashboardPage() {
+export default function DashboardPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [status, setStatus] = useState<DesktopStatus | null>(null);
   const [messages, setMessages] = useState<ChatFeedMessage[]>([]);
   const [events, setEvents] = useState<EventFeedItem[]>([]);
@@ -200,39 +200,46 @@ export default function DashboardPage() {
   }, [status?.me?.kickConnected, status?.me?.twitchConnected]);
 
   useEffect(() => {
-    window.kickpulseDesktop.getStatus().then((s) => {
-      setStatus(s);
-      // Channel-specific subscriber badge tiers (2026-10-20, direct request:
-      // "would also be cool to see badges in the desktop dashboard chat") —
-      // same public, no-auth endpoint Chat Overlay/Scrolling Chat/PulseWatch
-      // use on the website, for THIS streamer's own Kick channel.
-      if (s.me?.kickConnected && s.me.username) {
-        window.kickpulseDesktop.chatFeed.getKickSubscriberBadges(s.me.username)
-          .then((r) => setSubscriberBadges(r.badges || []))
-          .catch(() => {});
-      }
-    });
-    window.kickpulseDesktop.onStatus(setStatus);
+    window.kickpulseDesktop.getStatus().then(setStatus);
+    const offStatus = window.kickpulseDesktop.onStatus(setStatus);
 
     window.kickpulseDesktop.chatFeed.getRecent().then(({ chat, events }) => {
       setMessages(chat);
       setEvents(events);
     });
-    window.kickpulseDesktop.chatFeed.getThreatSettings().then(s => setMinThreatLevel(s.minThreatLevelToWarn)).catch(() => {});
-
-    window.kickpulseDesktop.chatFeed.onMessage((msg) => {
+    const offMessage = window.kickpulseDesktop.chatFeed.onMessage((msg) => {
       setMessages(prev => [...prev, msg].slice(-300));
     });
     // Kick message deletion (2026-11-12) — a message deleted anywhere else
     // (auto-mod, another mod, Kick itself) now disappears from this feed
     // too, same as the website's Chat Dock/Chat Overlay widget.
-    window.kickpulseDesktop.chatFeed.onMessageDeleted((id) => {
+    const offDeleted = window.kickpulseDesktop.chatFeed.onMessageDeleted((id) => {
       setMessages(prev => prev.filter(m => m.id !== id));
     });
-    window.kickpulseDesktop.chatFeed.onEvent((evt) => {
+    const offEvent = window.kickpulseDesktop.chatFeed.onEvent((evt) => {
       setEvents(prev => [...prev, evt].slice(-200));
     });
+    return () => { offStatus(); offMessage(); offDeleted(); offEvent(); };
   }, []);
+
+  // Account-specific lookups. Tied to the account rather than to this page
+  // opening, since it usually opens before the account has connected.
+  const accountId = status?.me?.userId;
+  const kickSlug = status?.me?.kickConnected ? status.me.username : null;
+  useEffect(() => {
+    if (!accountId) return;
+    window.kickpulseDesktop.chatFeed.getThreatSettings().then(s => setMinThreatLevel(s.minThreatLevelToWarn)).catch(() => {});
+  }, [accountId]);
+  // Channel-specific subscriber badge tiers (2026-10-20, direct request:
+  // "would also be cool to see badges in the desktop dashboard chat") —
+  // same public, no-auth endpoint Chat Overlay/Scrolling Chat/PulseWatch
+  // use on the website, for THIS streamer's own Kick channel.
+  useEffect(() => {
+    if (!kickSlug) return;
+    window.kickpulseDesktop.chatFeed.getKickSubscriberBadges(kickSlug)
+      .then((r) => setSubscriberBadges(r.badges || []))
+      .catch(() => {});
+  }, [kickSlug]);
 
   // Batched viewer-info lookup — refreshes whenever a genuinely NEW username
   // shows up in the visible chat, not on every single message. Kick/Twitch
@@ -440,7 +447,10 @@ export default function DashboardPage() {
               {!me.kickConnected && <span style={{ color: COLORS.warn }}> — no Kick account linked, live events won't reach this app</span>}
             </span>
           ) : (
-            <span style={{ fontSize: 13, color: COLORS.textFaint }}>Not connected — add your API key on the Settings tab</span>
+            <>
+              <span style={{ fontSize: 13, color: COLORS.textDim, flex: 1 }}>{status?.error ? `Not connected: ${status.error}` : 'Not connected. Chat and events show up here once your account is.'}</span>
+              <Button onClick={onOpenSettings}>Open Settings</Button>
+            </>
           )}
         </div>
       </Section>

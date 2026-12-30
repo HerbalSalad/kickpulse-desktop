@@ -42,6 +42,9 @@ export interface ObsProtocolClient {
   onStatusChange(cb: (s: ObsStatus) => void): () => void;
   getStatus(): ObsStatus;
   connect(url: string, password: string): Promise<void>;
+  /** For connecting on launch: quietly keeps trying until the software is
+   *  opened, instead of giving up after one failure like connect() does. */
+  connectInBackground(url: string, password: string): void;
   disconnect(): Promise<void>;
   switchScene(sceneName: string): Promise<void>;
   getSceneItems(sceneName: string): Promise<ObsSceneItemInfo[]>;
@@ -68,6 +71,15 @@ export interface ObsProtocolClient {
   saveAitumBacktrack(): Promise<void>;
 }
 
+const AUTH_FAILED = 4009; // obs-websocket's own documented close code
+const RETRY_FIRST_MS = 3000;
+const RETRY_MAX_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+const NOTHING_LIVE = {
+  connected: false, connecting: false, currentScene: null, scenes: [], sources: [], filters: [],
+  streaming: false, recording: false, streamDurationMs: 0, recordDurationMs: 0,
+};
+
 // logTag — used only in console.error prefixes, so a failure in the
 // Obzidian connection is never confused with a real OBS one in the logs.
 export function createObsProtocolClient(logTag: string): ObsProtocolClient {
@@ -75,18 +87,15 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
   // Auto-reconnect (2026-11-01, reliability fix) — OBS/Obzidian restarting or
   // crashing mid-stream used to just leave this app disconnected until
   // someone manually hit Connect again, silently breaking every Pulse
-  // Engine action in the meantime. lastUrl/lastPassword remember what to
-  // reconnect TO; explicitlyDisconnected is set by disconnect() (the user's
-  // own Disconnect button, or app shutdown) so THAT kind of close never
-  // triggers a reconnect loop; wasConnected only turns on after a connection
-  // actually SUCCEEDED, so a bad URL/password on the very first attempt
-  // fails once and surfaces to the caller instead of retrying forever in
-  // the background against a typo.
-  let lastUrl: string | null = null;
-  let lastPassword = '';
-  let explicitlyDisconnected = false;
-  let wasConnected = false;
+  // Engine action in the meantime. `target` is what to keep reconnecting TO;
+  // it's only set once a connection has actually SUCCEEDED (so a typo on the
+  // Connect button fails once and says so, rather than retrying forever) or
+  // by connectInBackground(), and cleared by an explicit disconnect().
+  let target: { url: string; password: string } | null = null;
   let reconnectTimer: NodeJS.Timeout | null = null;
+  // Bumped by every connect/disconnect, so an attempt that's still in flight
+  // can tell it has been replaced and must not touch anything.
+  let generation = 0;
 
   function clearReconnectTimer(): void {
     if (reconnectTimer) {
@@ -95,24 +104,31 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
     }
   }
 
-  function scheduleReconnect(delayMs = 3000): void {
-    if (reconnectTimer || explicitlyDisconnected || !lastUrl) return;
+  function scheduleReconnect(delayMs = RETRY_FIRST_MS): void {
+    if (reconnectTimer || !target) return;
+    setStatus({ retrying: true });
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      if (explicitlyDisconnected || !lastUrl) return;
-      connect(lastUrl, lastPassword).catch(() => {
-        // Still down — keep trying with backoff, capped at 30s, until it
-        // either reconnects or the user explicitly disconnects.
-        scheduleReconnect(Math.min(delayMs * 2, 30000));
-      });
+      if (target) retry(target, delayMs);
     }, delayMs);
   }
 
-  let status: ObsStatus = {
-    connected: false, connecting: false, currentScene: null, scenes: [],
-    streaming: false, recording: false, streamDurationMs: 0, recordDurationMs: 0,
-    sources: [], filters: [],
-  };
+  function retry(to: { url: string; password: string }, delayMs: number): void {
+    open(to.url, to.password, true).catch((err) => {
+      if (target !== to) return; // disconnected, or connected elsewhere, meanwhile
+      if (err?.code === AUTH_FAILED) {
+        // Trying the same wrong password again can't ever work.
+        target = null;
+        setStatus({ retrying: false, error: err.message || 'Authentication failed', errorCode: AUTH_FAILED });
+        return;
+      }
+      // Still down — keep trying with backoff, capped at 30s, until it
+      // either reconnects or the user explicitly disconnects.
+      scheduleReconnect(Math.min(delayMs * 2, RETRY_MAX_MS));
+    });
+  }
+
+  let status: ObsStatus = { ...NOTHING_LIVE };
   let listeners: Array<(s: ObsStatus) => void> = [];
 
   function setStatus(next: Partial<ObsStatus>): void {
@@ -174,17 +190,39 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
     setStatus({ filters });
   }
 
+  // Deleting a scene or pasting a group fires a burst of these events; one
+  // refresh shortly after the last covers all of them.
+  const refreshTimers = new Map<string, NodeJS.Timeout>();
+  function refreshSoon(what: string, client: OBSWebSocketInstance, refresh: () => Promise<void>): void {
+    clearTimeout(refreshTimers.get(what));
+    refreshTimers.set(what, setTimeout(() => {
+      refreshTimers.delete(what);
+      if (obs !== client) return;
+      refresh().catch((err) => console.error(`[${logTag}] ${what} refresh failed`, err?.message || err));
+    }, 250));
+  }
+
   async function connect(url: string, password: string): Promise<void> {
-    await disconnect();
-    // disconnect() above (cleaning up any previous connection) sets
-    // explicitlyDisconnected — reset it here, now that we're actually trying
-    // to connect again, whether this call came from the user clicking
-    // Connect or from scheduleReconnect() retrying in the background.
-    lastUrl = url;
-    lastPassword = password;
-    explicitlyDisconnected = false;
+    target = null; // a brand-new attempt — nothing to go back to if it fails
+    await open(url, password, false);
+  }
+
+  function connectInBackground(url: string, password: string): void {
     clearReconnectTimer();
-    setStatus({ connecting: true, error: undefined });
+    target = { url, password };
+    setStatus({ retrying: true });
+    retry(target, RETRY_FIRST_MS / 2);
+  }
+
+  // `quiet`: a background retry. Doesn't flash "Connecting…" or an error at
+  // someone who simply hasn't opened OBS yet.
+  async function open(url: string, password: string, quiet: boolean): Promise<void> {
+    const mine = ++generation;
+    clearReconnectTimer();
+    await closeCurrent();
+    const replaced = () => mine !== generation;
+    if (replaced()) throw new Error('Replaced by a newer connection attempt');
+    if (!quiet) setStatus({ ...NOTHING_LIVE, connecting: true, retrying: false, error: undefined, errorCode: undefined });
 
     try {
       // tsconfig's moduleResolution ("Node", classic) predates package.json
@@ -201,43 +239,24 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
       obs = client;
 
       client.on('ConnectionClosed', () => {
-        setStatus({ connected: false, connecting: false, currentScene: null, scenes: [], sources: [], filters: [], streaming: false, recording: false, streamDurationMs: 0, recordDurationMs: 0 });
-        if (wasConnected && !explicitlyDisconnected) {
-          wasConnected = false;
-          scheduleReconnect();
-        }
+        if (obs !== client) return; // an old connection finishing up, not the current one
+        const wasConnected = status.connected;
+        obs = null;
+        setStatus({ ...NOTHING_LIVE });
+        if (wasConnected) scheduleReconnect();
       });
       client.on('CurrentProgramSceneChanged', (data) => {
         setStatus({ currentScene: data.sceneName });
       });
-      client.on('SceneListChanged', () => {
-        refreshSceneList().catch((err) => console.error(`[${logTag}] scene list refresh failed`, err));
-      });
+      client.on('SceneListChanged', () => refreshSoon('scene list', client, refreshSceneList));
       // A source added/removed/reordered anywhere — re-run the full (scene,
-      // source) pass. Debounced lightly isn't worth the added complexity
-      // here: these fire on a deliberate user action (dragging a new source
-      // in, deleting one), not continuously.
-      client.on('SceneItemCreated', () => {
-        refreshAllSceneItems().catch((err) => console.error(`[${logTag}] source list refresh failed`, err));
-      });
-      client.on('SceneItemRemoved', () => {
-        refreshAllSceneItems().catch((err) => console.error(`[${logTag}] source list refresh failed`, err));
-      });
-      client.on('SceneItemListReindexed', () => {
-        refreshAllSceneItems().catch((err) => console.error(`[${logTag}] source list refresh failed`, err));
-      });
-      // A filter added/removed/reordered on any source — same "re-run the
-      // full pass on a deliberate user action" reasoning as the SceneItem*
-      // listeners above.
-      client.on('SourceFilterListReindexed', () => {
-        refreshAllFilters(status.sources).catch((err) => console.error(`[${logTag}] filter list refresh failed`, err));
-      });
-      client.on('SourceFilterCreated', () => {
-        refreshAllFilters(status.sources).catch((err) => console.error(`[${logTag}] filter list refresh failed`, err));
-      });
-      client.on('SourceFilterRemoved', () => {
-        refreshAllFilters(status.sources).catch((err) => console.error(`[${logTag}] filter list refresh failed`, err));
-      });
+      // source) pass. Same for filters.
+      for (const event of ['SceneItemCreated', 'SceneItemRemoved', 'SceneItemListReindexed'] as const) {
+        client.on(event, () => refreshSoon('source list', client, refreshAllSceneItems));
+      }
+      for (const event of ['SourceFilterListReindexed', 'SourceFilterCreated', 'SourceFilterRemoved'] as const) {
+        client.on(event, () => refreshSoon('filter list', client, () => refreshAllFilters(status.sources)));
+      }
       client.on('SourceFilterEnableStateChanged', (data) => {
         setStatus({
           filters: status.filters.map((f) =>
@@ -248,26 +267,55 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
         });
       });
       client.on('StreamStateChanged', (data) => {
-        setStatus({ streaming: Boolean(data.outputActive) });
+        setStatus({ streaming: Boolean(data.outputActive), streamDurationMs: 0 }); // a fresh start counts from zero
       });
       client.on('RecordStateChanged', (data) => {
-        setStatus({ recording: Boolean(data.outputActive) });
+        // Pausing/resuming also arrives here, with the recording still going.
+        if (Boolean(data.outputActive) !== status.recording) setStatus({ recording: Boolean(data.outputActive), recordDurationMs: 0 });
       });
 
-      await client.connect(url, password || undefined);
-      wasConnected = true;
-      setStatus({ connected: true, connecting: false, error: undefined, errorCode: undefined });
-      await refreshSceneList();
+      let timeout: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          client.connect(url, password || undefined),
+          // Something that accepts the connection but never answers (another
+          // program on that port) would otherwise hang on "Connecting…".
+          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Timed out — nothing answered at that address')), CONNECT_TIMEOUT_MS); }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (obs !== client) throw new Error('Replaced by a newer connection attempt');
+      target = { url, password };
+      setStatus({ connected: true, connecting: false, retrying: false, error: undefined, errorCode: undefined });
+      // The connection itself is fine at this point — a list that won't load
+      // is worth logging, not worth disconnecting over.
+      await refreshSceneList().catch((err) => console.error(`[${logTag}] scene list refresh failed`, err?.message || err));
       await refreshOutputStatus();
     } catch (err: any) {
-      obs = null;
-      setStatus({
-        connected: false,
-        connecting: false,
-        error: err?.message || `Failed to connect to ${logTag}`,
-        errorCode: typeof err?.code === 'number' ? err.code : undefined,
-      });
+      if (!replaced()) {
+        await closeCurrent();
+        if (!replaced()) {
+          setStatus({
+            ...NOTHING_LIVE,
+            ...(quiet ? {} : {
+              error: err?.message || `Failed to connect to ${logTag}`,
+              errorCode: typeof err?.code === 'number' ? err.code : undefined,
+            }),
+          });
+        }
+      }
       throw err;
+    }
+  }
+
+  async function closeCurrent(): Promise<void> {
+    const old = obs;
+    obs = null; // first, so its ConnectionClosed event is recognised as stale
+    try {
+      await old?.disconnect();
+    } catch {
+      // already gone
     }
   }
 
@@ -287,18 +335,11 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
   }
 
   async function disconnect(): Promise<void> {
-    explicitlyDisconnected = true;
-    wasConnected = false;
+    generation++;
+    target = null;
     clearReconnectTimer();
-    if (obs) {
-      try {
-        await obs.disconnect();
-      } catch {
-        // already gone
-      }
-    }
-    obs = null;
-    setStatus({ connected: false, connecting: false, currentScene: null, scenes: [], sources: [], filters: [], error: undefined, errorCode: undefined, streaming: false, recording: false, streamDurationMs: 0, recordDurationMs: 0 });
+    await closeCurrent();
+    setStatus({ ...NOTHING_LIVE, retrying: false, error: undefined, errorCode: undefined });
   }
 
   async function switchScene(sceneName: string): Promise<void> {
@@ -445,6 +486,7 @@ export function createObsProtocolClient(logTag: string): ObsProtocolClient {
     },
     getStatus() { return status; },
     connect,
+    connectInBackground,
     disconnect,
     switchScene,
     getSceneItems,

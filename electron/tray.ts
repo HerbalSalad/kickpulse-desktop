@@ -8,23 +8,16 @@
 // shutdown/logoff) — main.ts's own 'before-quit' handler is what tells the
 // 'close' handler to let that one go through instead of hiding again.
 
-import { Tray, Menu, nativeImage, type BrowserWindow } from 'electron';
+import { Tray, Menu, nativeImage } from 'electron';
 import path from 'node:path';
 
 let tray: Tray | null = null;
 
-export function createTray(getMainWindow: () => BrowserWindow | null, onQuit: () => void): Tray {
+export function createTray(showWindow: () => void, onQuit: () => void): Tray {
   const iconPath = path.join(__dirname, '../assets/icon.png');
   // Windows tray icons render best around 16x16 — the full-res app icon
   // scaled down here rather than shipping a second dedicated asset.
   const icon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
-
-  const showWindow = () => {
-    const win = getMainWindow();
-    if (!win) return;
-    win.show();
-    win.focus();
-  };
 
   tray = new Tray(icon);
   tray.setToolTip('KickPulse Desktop');

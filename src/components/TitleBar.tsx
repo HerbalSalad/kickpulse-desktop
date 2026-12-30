@@ -28,8 +28,8 @@ export default function TitleBar() {
 
   useEffect(() => {
     window.kickpulseDesktop.windowIsMaximized().then(setMaximized);
-    window.kickpulseDesktop.onWindowMaximizedChange(setMaximized);
     window.kickpulseDesktop.getAppVersion().then(setVersion);
+    return window.kickpulseDesktop.onWindowMaximizedChange(setMaximized);
   }, []);
 
   const checkForUpdatesNow = async () => {

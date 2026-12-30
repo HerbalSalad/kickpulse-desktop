@@ -102,10 +102,6 @@ export function setCompareModeEnabled(v: boolean): void {
   if (!v) compareLog = [];
 }
 
-export function getCompareModeEnabled(): boolean {
-  return compareModeEnabled;
-}
-
 export function getCompareLog(): { at: number; results: { model: WhisperModelKey; text: string; ms: number }[] }[] {
   return compareLog;
 }

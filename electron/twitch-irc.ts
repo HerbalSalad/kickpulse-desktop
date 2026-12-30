@@ -13,7 +13,7 @@
 // "dumb, no business logic" split ws-client.ts already established:
 // main.ts owns what happens with a parsed message.
 
-import WebSocket from 'ws';
+import { openPersistentSocket } from './persistent-socket';
 
 export interface TwitchChatMessage {
   id: string;
@@ -35,76 +35,51 @@ export interface TwitchIrcHandle {
 }
 
 export function connectTwitchIrc(channelName: string, onMessage: (msg: TwitchChatMessage) => void): TwitchIrcHandle {
-  let ws: WebSocket | null = null;
-  let timer: NodeJS.Timeout | null = null;
-  let dead = false;
-
-  function connect() {
-    if (dead) return;
-    const nick = `justinfan${Math.floor(Math.random() * 89999) + 10000}`;
-    const channel = `#${channelName.toLowerCase()}`;
-    ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
-
-    ws.on('open', () => {
-      ws?.send('CAP REQ :twitch.tv/commands twitch.tv/tags');
-      ws?.send(`NICK ${nick}`);
-      ws?.send(`JOIN ${channel}`);
+  const channel = `#${channelName.toLowerCase()}`;
+  return openPersistentSocket({
+    url: 'wss://irc-ws.chat.twitch.tv:443',
+    label: 'twitch irc',
+    onOpen: (ws) => {
+      ws.send('CAP REQ :twitch.tv/commands twitch.tv/tags');
+      ws.send(`NICK justinfan${Math.floor(Math.random() * 89999) + 10000}`);
+      ws.send(`JOIN ${channel}`);
       console.log(`[twitch irc] joined ${channel}`);
-    });
-
-    ws.on('message', (data) => {
-      const lines = data.toString().split('\r\n');
-      for (const raw of lines) {
+    },
+    onMessage: (data, ws) => {
+      for (const raw of data.split('\r\n')) {
         if (!raw) continue;
-        if (raw.startsWith('PING')) { ws?.send(raw.replace('PING', 'PONG')); continue; }
-
-        const m = raw.match(/^(?:@([^\s]*) )?:([^!]+)![^ ]+ PRIVMSG #\S+ :(.*)$/);
-        if (!m) continue;
-        const [, tagsStr, rawNick, content] = m;
-        const text = content.trimEnd();
-
-        const tags: Record<string, string> = {};
-        if (tagsStr) tagsStr.split(';').forEach((t) => {
-          const eq = t.indexOf('=');
-          if (eq > -1) tags[t.slice(0, eq)] = t.slice(eq + 1);
-        });
-
-        const badgesRaw = tags['badges'] || '';
-        const badges = badgesRaw
-          ? badgesRaw.split(',').map((b) => { const [type, count] = b.split('/'); return { type, count: parseInt(count, 10) || 0 }; })
-          : [];
-
-        onMessage({
-          id: tags['id'] ? `tw-${tags['id']}` : `tw-${Date.now()}-${Math.random()}`,
-          username: tags['display-name'] || rawNick,
-          content: text,
-          color: tags['color'] || null,
-          badges,
-          createdAt: new Date().toISOString(),
-          emotesTag: tags['emotes'] || null,
-        });
+        if (raw.startsWith('PING')) { ws.send(raw.replace('PING', 'PONG')); continue; }
+        const msg = parsePrivmsg(raw);
+        if (msg) onMessage(msg);
       }
-    });
+    },
+  });
+}
 
-    ws.on('close', () => {
-      ws = null;
-      if (!dead) timer = setTimeout(connect, 5000);
-    });
+export function parsePrivmsg(raw: string): TwitchChatMessage | null {
+  const m = raw.match(/^(?:@([^\s]*) )?:([^!]+)![^ ]+ PRIVMSG #\S+ :(.*)$/);
+  if (!m) return null;
+  const [, tagsStr, rawNick, content] = m;
+  // "/me waves" arrives wrapped as \x01ACTION waves\x01 — emote offsets are
+  // already relative to the text inside the wrapper.
+  const text = content.replace(/^\x01ACTION ([\s\S]*?)\x01?$/, '$1').trimEnd();
 
-    ws.on('error', (err) => {
-      console.error('[twitch irc] error', err.message);
-      ws?.close();
-    });
-  }
+  const tags: Record<string, string> = {};
+  if (tagsStr) tagsStr.split(';').forEach((t) => {
+    const eq = t.indexOf('=');
+    if (eq > -1) tags[t.slice(0, eq)] = t.slice(eq + 1);
+  });
 
-  connect();
+  const badges = (tags['badges'] || '').split(',').filter(Boolean)
+    .map((b) => { const [type, count] = b.split('/'); return { type, count: parseInt(count, 10) || 0 }; });
 
   return {
-    close: () => {
-      dead = true;
-      if (timer) clearTimeout(timer);
-      ws?.close();
-      ws = null;
-    },
+    id: tags['id'] ? `tw-${tags['id']}` : `tw-${Date.now()}-${Math.random()}`,
+    username: tags['display-name'] || rawNick,
+    content: text,
+    color: tags['color'] || null,
+    badges,
+    createdAt: new Date().toISOString(),
+    emotesTag: tags['emotes'] || null,
   };
 }

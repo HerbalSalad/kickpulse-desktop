@@ -41,11 +41,10 @@
 // every media field the way it was here before.
 import { ExternalLink, ArrowLeft } from 'lucide-react';
 import { widgetForKey } from '../lib/widgetCatalog';
-import { Page, Section, Button, EmptyState, COLORS } from '../components/ui';
+import { Page, Button, EmptyState, COLORS } from '../components/ui';
 import { desktopSessionFragment } from '../lib/webviewSession';
-import { useWebviewPreloadUrl, useWebviewLocalFileBridge } from '../lib/webviewBridge';
-
-const WEBSITE = 'https://www.kickpulsebot.com';
+import { EditorWebview } from '../components/EditorWebview';
+import { WEBSITE } from '../constants';
 
 interface WidgetEditorPageProps {
   widgetKey: string;
@@ -56,8 +55,6 @@ interface WidgetEditorPageProps {
 
 export default function WidgetEditorPage({ widgetKey, userId, isPremium, onBack }: WidgetEditorPageProps) {
   const widget = widgetForKey(widgetKey);
-  const preloadUrl = useWebviewPreloadUrl();
-  const webviewRef = useWebviewLocalFileBridge();
 
   if (!widget) {
     return (
@@ -76,7 +73,7 @@ export default function WidgetEditorPage({ widgetKey, userId, isPremium, onBack 
   // settings panel, same as the Studio pages' own embeds. Appended after
   // desktopSessionFragment's own hash fragment since that's a `#...` auth
   // token, not a query string — `?embed=1` has to land before the `#`.
-  const embedSrc = userId ? `${plainUrl}?embed=1${desktopSessionFragment(userId)}` : '';
+  const embedSrc = `${plainUrl}?embed=1${desktopSessionFragment(userId)}`;
 
   return (
     <Page
@@ -93,12 +90,8 @@ export default function WidgetEditorPage({ widgetKey, userId, isPremium, onBack 
     >
       {locked ? (
         <EmptyState title="Premium widget" body="Upgrade on the website to edit this one." />
-      ) : !userId ? (
-        <EmptyState title="Connect your account first" body="Widgets need your KickPulse account connected (Home tab → API key)." />
       ) : (
-        <Section style={{ padding: 0, overflow: 'hidden', flex: 1, minHeight: 500, marginBottom: 0 }}>
-          <webview ref={webviewRef} src={embedSrc} preload={preloadUrl ?? undefined} style={{ width: '100%', height: '100%', display: 'flex' }} partition="persist:kickpulse-webembed" />
-        </Section>
+        <EditorWebview src={embedSrc} />
       )}
     </Page>
   );

@@ -6,7 +6,8 @@
 // not a website embed.
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { ShieldAlert, Ban, ChevronDown, ChevronUp, Users, Plus, LogIn, LogOut, Flag, Trash2 } from 'lucide-react';
-import { Page, Section, Tabs, Button, COLORS } from '../components/ui';
+import { Page, Loading, Section, Tabs, Button, COLORS } from '../components/ui';
+import { attempt, errorText } from '../lib/attempt';
 
 type Tab = 'bans' | 'flags' | 'squads' | 'settings';
 
@@ -65,8 +66,12 @@ export default function CommunityBansPage() {
 
   const [minThreatLevel, setMinThreatLevel] = useState(2);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const load = useCallback(() => {
-    window.kickpulseDesktop.communityBans.list().then(d => setEntries(d.entries || [])).catch(() => setEntries([]));
+    window.kickpulseDesktop.communityBans.list()
+      .then(d => { setEntries(d.entries || []); setLoadError(null); })
+      .catch((e) => { setEntries((prev) => prev ?? []); setLoadError(errorText(e)); });
   }, []);
   const loadSquads = useCallback(() => {
     window.kickpulseDesktop.communityBans.getSquads().then(d => setSquads(d.squads || [])).catch(() => {});
@@ -120,71 +125,69 @@ export default function CommunityBansPage() {
   const apply = async (opts: { entryIds?: string[] } = {}) => {
     setApplying(true);
     setLastResult(null);
-    try {
-      const data = await window.kickpulseDesktop.communityBans.apply(opts);
-      setLastResult(data);
-      load();
-    } finally {
-      setApplying(false);
-    }
+    await attempt('Banning', async () => setLastResult(await window.kickpulseDesktop.communityBans.apply(opts)));
+    load();
+    setApplying(false);
   };
   const banOne = (id: string) => apply({ entryIds: [id] });
   const unbanOne = async (entry: CommunityBanEntry) => {
-    await window.kickpulseDesktop.communityBans.unban(entry.id);
+    await attempt('Unbanning', () => window.kickpulseDesktop.communityBans.unban(entry.id));
     load();
   };
   const unbanAll = async () => {
     if (!confirm(`Unban all ${alreadyApplied} accounts you've banned from this list? This can't be undone in bulk.`)) return;
-    await window.kickpulseDesktop.communityBans.unbanAll();
+    await attempt('Unbanning', () => window.kickpulseDesktop.communityBans.unbanAll());
     load();
   };
 
   const createSquad = async () => {
     if (!newSquadName.trim()) return;
-    const d = await window.kickpulseDesktop.communityBans.createSquad(newSquadName.trim());
-    setNewSquadName('');
-    loadSquads();
-    alert(`Squad "${d.squad.name}" created — invite code ${d.squad.invite_code}`);
+    await attempt('Creating the squad', async () => {
+      const d = await window.kickpulseDesktop.communityBans.createSquad(newSquadName.trim());
+      setNewSquadName('');
+      loadSquads();
+      alert(`Squad "${d.squad.name}" created — invite code ${d.squad.invite_code}`);
+    });
   };
   const joinSquad = async () => {
     if (!joinCode.trim()) return;
-    await window.kickpulseDesktop.communityBans.joinSquad(joinCode.trim());
+    if (!(await attempt('Joining the squad', () => window.kickpulseDesktop.communityBans.joinSquad(joinCode.trim())))) return;
     setJoinCode('');
     loadSquads();
   };
   const leaveSquad = async (squad: Squad) => {
     if (!confirm(`Leave "${squad.name}"?`)) return;
-    await window.kickpulseDesktop.communityBans.leaveSquad(squad.id);
+    await attempt('Leaving the squad', () => window.kickpulseDesktop.communityBans.leaveSquad(squad.id));
     loadSquads();
   };
 
   const addFlag = async () => {
     if (!flagUsername.trim()) return;
-    await window.kickpulseDesktop.communityBans.addFlag({ username: flagUsername.trim(), category: flagCategory, reason: flagReason.trim() || undefined });
+    if (!(await attempt('Adding the flag', () => window.kickpulseDesktop.communityBans.addFlag({ username: flagUsername.trim(), category: flagCategory, reason: flagReason.trim() || undefined })))) return;
     setFlagUsername(''); setFlagReason('');
     loadFlags();
   };
   const removeFlag = async (flag: ViewerFlag) => {
-    await window.kickpulseDesktop.communityBans.removeFlag(flag.id);
+    await attempt('Removing the flag', () => window.kickpulseDesktop.communityBans.removeFlag(flag.id));
     loadFlags();
   };
 
   const saveThreatSetting = async (level: number) => {
     setMinThreatLevel(level);
-    await window.kickpulseDesktop.communityBans.setSettings({ minThreatLevelToWarn: level });
+    if (!(await attempt('Saving', () => window.kickpulseDesktop.communityBans.setSettings({ minThreatLevelToWarn: level })))) loadSettings();
   };
   const saveApplyThreshold = async (min: number) => {
     setApplyMinDistinctBans(min);
     setMinDistinctBansFilter(min);
     setShowList(true);
     setTimeout(() => document.getElementById('community-bans-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
-    await window.kickpulseDesktop.communityBans.setSettings({ applyMinDistinctBans: min });
+    if (!(await attempt('Saving', () => window.kickpulseDesktop.communityBans.setSettings({ applyMinDistinctBans: min })))) loadSettings();
   };
 
-  if (entries === null) return null;
+  if (entries === null) return <Loading />;
 
   return (
-    <Page title="Community Bans" icon={<ShieldAlert size={22} color={COLORS.accent} />} subtitle="A shared, cross-streamer list of known bad-actor usernames — ban them on your own channel with one click, or as a group.">
+    <Page title="Community Bans" icon={<ShieldAlert size={22} color={COLORS.accent} />} subtitle="A list of known troublemakers shared between streamers. Ban them on your channel in one click.">
       <Tabs value={tab} onChange={(v) => setTab(v as Tab)} options={[
         { value: 'bans', label: `Bans (${entries.length})`, icon: <Ban size={14} /> },
         { value: 'flags', label: `Flags (${flags?.length ?? 0})`, icon: <Flag size={14} /> },
@@ -194,6 +197,11 @@ export default function CommunityBansPage() {
 
       {tab === 'bans' && (
         <>
+          {loadError && (
+            <Section style={{ borderColor: 'rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.06)', fontSize: 13, color: '#fca5a5' }}>
+              Couldn't load the shared list: {loadError}. <Button onClick={load} style={{ marginLeft: 8 }}>Try again</Button>
+            </Section>
+          )}
           <Section>
             <p style={{ fontSize: 13, color: COLORS.textDim, marginBottom: 10 }}>
               {entries.length} known bad-actor username{entries.length === 1 ? '' : 's'} on the shared list

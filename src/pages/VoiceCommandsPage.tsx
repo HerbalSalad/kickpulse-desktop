@@ -25,12 +25,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Mic, MicOff, Plus, Trash2, Pencil, Download, ExternalLink } from 'lucide-react';
 import {
-  Page, Section, Row, Select, NumberInput, TextInput, Toggle, Button, IconButton, EmptyState, COLORS, Tabs,
+  Page, Loading, Section, Row, Select, NumberInput, TextInput, Toggle, Button, IconButton, EmptyState, COLORS, Tabs,
 } from '../components/ui';
+import { attempt } from '../lib/attempt';
 import PulseActionEditor, { type PulseAction, describeAction } from '../components/PulseActionEditor';
 import PulseTriggerEditor, { type Trigger, DEFAULT_TRIGGERS } from '../components/PulseTriggerEditor';
-
-const WEBSITE = 'https://www.kickpulsebot.com';
+import { WEBSITE } from '../constants';
 
 interface Rule {
   id: string; name: string; enabled: boolean; trigger: Trigger; actions: PulseAction[];
@@ -75,10 +75,12 @@ export default function VoiceCommandsPage() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   useEffect(() => {
-    window.kickpulseDesktop.getStatus().then((status) => {
+    const apply = (status: DesktopStatus) => {
       setUserId(status.me?.userId ?? null);
       setApiKeyReady(!!status.connected);
-    });
+    };
+    window.kickpulseDesktop.getStatus().then(apply);
+    return window.kickpulseDesktop.onStatus(apply);
   }, []);
 
   useEffect(() => {
@@ -136,8 +138,9 @@ export default function VoiceCommandsPage() {
 
   const downloadModel = async () => {
     setDownloadPct(0);
-    window.kickpulseDesktop.voice.onDownloadProgress(setDownloadPct);
+    const off = window.kickpulseDesktop.voice.onDownloadProgress(setDownloadPct);
     const result = await window.kickpulseDesktop.voice.downloadModel();
+    off();
     setDownloadPct(null);
     if (!result.ok) { alert(`Download failed: ${result.error}`); return; }
     setModelReady(true);
@@ -167,8 +170,9 @@ export default function VoiceCommandsPage() {
 
   const downloadCaptionsModel = async () => {
     setCaptionsDownloadPct(0);
-    window.kickpulseDesktop.voice.onDownloadWhisperProgress(setCaptionsDownloadPct);
+    const off = window.kickpulseDesktop.voice.onDownloadWhisperProgress(setCaptionsDownloadPct);
     const result = await window.kickpulseDesktop.voice.downloadWhisperModel(captionsModel);
+    off();
     setCaptionsDownloadPct(null);
     if (!result.ok) { alert(`Download failed: ${result.error}`); return; }
     setCaptionsModelReady(true);
@@ -199,8 +203,9 @@ export default function VoiceCommandsPage() {
   const downloadMissingCompareModel = (key: WhisperModelKey) => async () => {
     const label = CAPTIONS_MODEL_OPTIONS.find((m) => m.value === key)?.label;
     setCompareError(`Downloading ${label}…`);
-    window.kickpulseDesktop.voice.onDownloadWhisperProgress((pct) => setCompareError(`Downloading ${label}… ${pct}%`));
+    const off = window.kickpulseDesktop.voice.onDownloadWhisperProgress((pct) => setCompareError(`Downloading ${label}… ${pct}%`));
     const result = await window.kickpulseDesktop.voice.downloadWhisperModel(key);
+    off();
     if (!result.ok) { setCompareError(`Download failed: ${result.error}`); return; }
     setCompareMissing((m) => m.filter((k) => k !== key));
     setCompareError(null);
@@ -293,26 +298,22 @@ export default function VoiceCommandsPage() {
 
   const deleteRule = async (id: string) => {
     if (!window.confirm('Delete this voice command?')) return;
-    await window.kickpulseDesktop.pulseRules.remove(id).catch(() => {});
+    await attempt('Deleting the voice command', () => window.kickpulseDesktop.pulseRules.remove(id));
     loadRules();
   };
 
   if (!apiKeyReady) {
-    return (
-      <Page title="Voice Commands" icon={<Mic size={22} color={COLORS.accent} />}>
-        <EmptyState title="Connect your account first" body="Voice Commands needs your KickPulse account connected (Home tab → API key)." />
-      </Page>
-    );
+    return <Loading />;
   }
 
   return (
     <Page
       title="Voice Commands"
       icon={enabled ? <Mic size={22} color={COLORS.accent} /> : <MicOff size={22} color={COLORS.textFaint} />}
-      subtitle="Bind a spoken word or phrase to any action — lights, chat messages, wheel spins, anything Pulse Engine can do. Recognition runs fully on this PC; nothing is ever sent anywhere until a phrase actually matches."
+      subtitle="Say a phrase to run any Pulse Engine action. Speech is recognized on this PC."
       actions={<Button onClick={() => window.kickpulseDesktop.openExternal(`${WEBSITE}/pulse-engine`)}><ExternalLink size={14} />Open full Pulse Engine</Button>}
     >
-      <Row label="Voice Commands" hint="Always listens in the background while on — nothing leaves this PC except the one phrase that matched, when it matches.">
+      <Row label="Voice Commands" hint="Listens in the background while on. Only a matched phrase is sent to KickPulse, unless Live Captions is on (Settings tab below).">
         <Toggle checked={enabled} onChange={toggleEnabled} />
       </Row>
 

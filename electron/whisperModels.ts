@@ -16,7 +16,7 @@
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import https from 'node:https';
+import { downloadFile } from './download';
 
 export type WhisperModelKey = 'base' | 'small';
 
@@ -55,39 +55,7 @@ export function isWhisperModelReady(key: WhisperModelKey): boolean {
   }
 }
 
-function httpsGetFollowingRedirects(url: string, onResponse: (res: import('http').IncomingMessage) => void, onError: (err: Error) => void): void {
-  https.get(url, (res) => {
-    if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-      res.resume();
-      httpsGetFollowingRedirects(res.headers.location, onResponse, onError);
-      return;
-    }
-    if (res.statusCode !== 200) {
-      onError(new Error(`Download failed: HTTP ${res.statusCode}`));
-      return;
-    }
-    onResponse(res);
-  }).on('error', onError);
-}
-
 export async function downloadWhisperModel(key: WhisperModelKey, onProgress: (pct: number) => void): Promise<void> {
   fs.mkdirSync(modelsRoot(), { recursive: true });
-  const dest = whisperModelPathFor(key);
-  const tmpDest = `${dest}.download`;
-  await new Promise<void>((resolve, reject) => {
-    httpsGetFollowingRedirects(WHISPER_MODEL_SOURCES[key].url, (res) => {
-      const total = parseInt(res.headers['content-length'] || '0', 10);
-      let loaded = 0;
-      const file = fs.createWriteStream(tmpDest);
-      res.on('data', (chunk) => {
-        loaded += chunk.length;
-        if (total > 0) onProgress(Math.round((loaded / total) * 100));
-      });
-      res.pipe(file);
-      file.on('finish', () => file.close((err) => (err ? reject(err) : resolve())));
-      file.on('error', reject);
-    }, reject);
-  });
-  fs.renameSync(tmpDest, dest);
-  onProgress(100);
+  await downloadFile(WHISPER_MODEL_SOURCES[key].url, whisperModelPathFor(key), onProgress);
 }

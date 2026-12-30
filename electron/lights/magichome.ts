@@ -57,6 +57,7 @@
 import net from 'node:net';
 import dgram from 'node:dgram';
 import { hexToRgb, rgbToHex } from './color';
+import { lanAddresses } from './net-scan';
 
 const CONTROL_PORT = 5577;
 const DISCOVERY_PORT = 48899;
@@ -90,7 +91,12 @@ function sendCommand(ip: string, payload: Buffer, expectBytes?: number, timeoutM
     };
 
     const timer = setTimeout(() => {
-      settle(() => { socket.destroy(); resolve(null); });
+      settle(() => {
+        socket.destroy();
+        // A state query that got no reply is "no answer" (null); a power/color
+        // command that never even connected is a real failure.
+        if (expectBytes) resolve(null); else reject(new Error('Timed out reaching that light'));
+      });
     }, timeoutMs);
 
     socket.once('error', (err) => settle(() => { socket.destroy(); reject(err); }));
@@ -167,7 +173,10 @@ export function discoverMagicHomeDevices(timeoutMs = 2500): Promise<MagicHomeDis
 
     socket.bind(DISCOVERY_PORT, () => {
       socket.setBroadcast(true);
-      socket.send(DISCOVER_MESSAGE, DISCOVERY_PORT, '255.255.255.255', (err) => { if (err) finish(); });
+      // 255.255.255.255 only leaves through one adapter on Windows, so each
+      // real network's own broadcast address is tried as well.
+      const targets = ['255.255.255.255', ...lanAddresses().map((ip) => ip.replace(/\d+$/, '255'))];
+      for (const target of new Set(targets)) socket.send(DISCOVER_MESSAGE, DISCOVERY_PORT, target, () => {});
     });
 
     setTimeout(finish, timeoutMs);
@@ -180,6 +189,10 @@ export interface MagicHomeState {
   color: string;       // hex, no # — normalized to full value, brightness factored out
 }
 
+// The last visible color per device. RGB *is* the output level here, so at
+// 0,0,0 the controller itself no longer knows what color it was.
+const lastColor = new Map<string, string>();
+
 export async function getMagicHomeState(ip: string): Promise<MagicHomeState | null> {
   try {
     const reply = await sendCommand(ip, frame([0x81, 0x8a, 0x8b]), 14);
@@ -188,8 +201,11 @@ export async function getMagicHomeState(ip: string): Promise<MagicHomeState | nu
     const r = reply[6], g = reply[7], b = reply[8];
     const maxChannel = Math.max(r, g, b);
     const brightness = Math.round((maxChannel / 255) * 100);
-    const norm = maxChannel > 0 ? 255 / maxChannel : 0;
-    return { on, brightness, color: rgbToHex(r * norm, g * norm, b * norm) };
+    if (maxChannel === 0) return { on, brightness: 0, color: lastColor.get(ip) ?? 'ffffff' };
+    const norm = 255 / maxChannel;
+    const color = rgbToHex(r * norm, g * norm, b * norm);
+    lastColor.set(ip, color);
+    return { on, brightness, color };
   } catch {
     return null;
   }
@@ -203,6 +219,9 @@ export async function setMagicHomeState(ip: string, patch: { on?: boolean; brigh
   if (patch.on !== undefined) {
     await sendCommand(ip, frame([0x71, patch.on ? 0x23 : 0x24, 0x0f]));
   }
+  // Turning off is just that — a color frame sent afterwards can switch some
+  // controllers straight back on.
+  if (patch.on === false) return;
   if (patch.color !== undefined || patch.brightness !== undefined) {
     let colorHex = patch.color;
     let brightness = patch.brightness;
@@ -212,9 +231,10 @@ export async function setMagicHomeState(ip: string, patch: { on?: boolean; brigh
       // independent channels here) rather than silently clobbering it.
       const current = await getMagicHomeState(ip);
       if (colorHex === undefined) colorHex = current?.color ?? 'ffffff';
-      if (brightness === undefined) brightness = current?.brightness ?? 100;
+      if (brightness === undefined) brightness = current?.brightness || 100;
     }
     const [r0, g0, b0] = hexToRgb(colorHex);
+    if (Math.max(r0, g0, b0) > 0) lastColor.set(ip, colorHex);
     const maxChannel = Math.max(r0, g0, b0) || 255;
     const norm = 255 / maxChannel;
     const scale = Math.max(0, Math.min(100, brightness)) / 100;

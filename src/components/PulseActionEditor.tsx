@@ -390,11 +390,7 @@ export default function PulseActionEditor({ actions, onChange, userId, rowLabel 
     window.kickpulseDesktop.lightsListScenes().then((scenes) => {
       setLightScenes(scenes.map((s) => ({ id: s.id, name: s.name })));
     }).catch(() => {});
-    // No unsubscribe here — onObsStatus (preload.ts) is a plain
-    // ipcRenderer.on with no off()/cleanup, same limitation every other
-    // caller of it in this app already has (e.g. App.tsx's onStatus). Not
-    // fixed here; out of scope for this editor.
-    window.kickpulseDesktop.onObsStatus((s) => {
+    return window.kickpulseDesktop.onObsStatus((s) => {
       setObsScenes(s.scenes.map((sc) => ({ id: sc.sceneUuid, name: sc.sceneName })));
       setObsSources(s.sources.map((src) => ({ id: `${src.sceneName}\u001f${src.sourceName}`, name: `${src.sourceName} — in ${src.sceneName}` })));
       setObsFilters((s.filters ?? []).map((f) => ({ id: `${f.sourceName}\u001f${f.filterName}`, name: `${f.filterName} — on ${f.sourceName}` })));
@@ -409,7 +405,7 @@ export default function PulseActionEditor({ actions, onChange, userId, rowLabel 
       setObzidianSources(s.sources.map((src) => ({ id: `${src.sceneName}\u001f${src.sourceName}`, name: `${src.sourceName} — in ${src.sceneName}` })));
       setObzidianFilters((s.filters ?? []).map((f) => ({ id: `${f.sourceName}\u001f${f.filterName}`, name: `${f.filterName} — on ${f.sourceName}` })));
     }).catch(() => {});
-    window.kickpulseDesktop.onObzidianStatus((s) => {
+    return window.kickpulseDesktop.onObzidianStatus((s) => {
       setObzidianScenes(s.scenes.map((sc) => ({ id: sc.sceneUuid, name: sc.sceneName })));
       setObzidianSources(s.sources.map((src) => ({ id: `${src.sceneName}\u001f${src.sourceName}`, name: `${src.sourceName} — in ${src.sceneName}` })));
       setObzidianFilters((s.filters ?? []).map((f) => ({ id: `${f.sourceName}\u001f${f.filterName}`, name: `${f.filterName} — on ${f.sourceName}` })));
@@ -424,7 +420,7 @@ export default function PulseActionEditor({ actions, onChange, userId, rowLabel 
       setMeldLayers(s.layers.map((l) => ({ id: `${l.sceneId}\u001f${l.layerId}`, name: l.layerName })));
       setMeldEffects((s.effects ?? []).map((e) => ({ id: `${e.sceneId}\u001f${e.layerId}\u001f${e.effectId}`, name: e.effectName })));
     }).catch(() => {});
-    window.kickpulseDesktop.onMeldStatus((s) => {
+    return window.kickpulseDesktop.onMeldStatus((s) => {
       setMeldScenes(s.scenes.map((sc) => ({ id: sc.sceneId, name: sc.sceneName })));
       setMeldLayers(s.layers.map((l) => ({ id: `${l.sceneId}\u001f${l.layerId}`, name: l.layerName })));
       setMeldEffects((s.effects ?? []).map((e) => ({ id: `${e.sceneId}\u001f${e.layerId}\u001f${e.effectId}`, name: e.effectName })));
@@ -909,8 +905,15 @@ export default function PulseActionEditor({ actions, onChange, userId, rowLabel 
                   <Toggle checked={a.lightColor !== undefined} onChange={(v) => setAction(idx, { lightColor: v ? '00ff9d' : undefined })} label="Color" />
                   {a.lightColor !== undefined && <ColorInput value={a.lightColor} bare onChange={(v) => setAction(idx, { lightColor: v })} />}
                 </div>
+                <Toggle checked={!!a.lightMomentary} onChange={(v) => setAction(idx, { lightMomentary: v })} label="Flash, then revert" />
+                {a.lightMomentary && (
+                  <Row label="hold for">
+                    <NumberInput value={a.lightHoldMs ?? 1500} min={50} onChange={(v) => setAction(idx, { lightHoldMs: Math.max(50, v) })} style={{ width: 90 }} />
+                    <span style={{ fontSize: 12, color: '#9ca3af', marginLeft: 8 }}>ms, back to whatever it was showing before</span>
+                  </Row>
+                )}
                 <span style={{ fontSize: 11, color: '#6b7280' }}>
-                  {lightDevices.length > 0 ? 'Live from your configured devices — Settings → Devices' : 'No devices configured yet — add a WLED/Hue/Govee light on the Devices tab to pick one, or leave this on "All Lights"'}
+                  {lightDevices.length > 0 ? 'Live from your configured devices — the Devices tab' : 'No devices configured yet — add a light on the Devices tab to pick one, or leave this on "All Lights"'}
                 </span>
               </div>
             )}

@@ -24,8 +24,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Settings, LogOut, Trash2, ExternalLink } from 'lucide-react';
 import { Page, Section, Button, Toggle, COLORS } from '../components/ui';
-
-const WEBSITE = 'https://www.kickpulsebot.com';
+import { WEBSITE } from '../constants';
 
 export default function SettingsPage() {
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -38,7 +37,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     window.kickpulseDesktop.getStatus().then(setStatus);
-    window.kickpulseDesktop.onStatus(setStatus);
+    return window.kickpulseDesktop.onStatus(setStatus);
   }, []);
 
   const connect = async () => {

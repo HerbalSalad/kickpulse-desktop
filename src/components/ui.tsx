@@ -49,7 +49,7 @@ export const CHECKER_BG: CSSProperties = {
   backgroundPosition: '0 0, 0 10px, 10px -10px, -10px 0px',
 };
 
-export function Page({ title, icon, subtitle, actions, children, fullBleed }: {
+export function Page({ title, icon, subtitle, actions, children, fullBleed, wide }: {
   title: string; icon?: ReactNode; subtitle?: string; actions?: ReactNode; children: ReactNode;
   // fullBleed (2026-10-16) — Overlay Studio / Alert Studio / Pulse Engine all
   // embed the real website's own editor in a <webview>; squeezing that into
@@ -65,11 +65,12 @@ export function Page({ title, icon, subtitle, actions, children, fullBleed }: {
   // placed inside the wrapper below genuinely fills whatever's left below
   // the header at ANY window size, maximized or not, with zero guessing.
   fullBleed?: boolean;
+  wide?: boolean; // no width cap, for grids that fill the window
 }) {
   return (
     <div style={{
-      padding: fullBleed ? '20px 24px' : '28px 32px 60px',
-      maxWidth: fullBleed ? 'none' : 1100,
+      padding: fullBleed ? '28px 32px 24px' : '28px 32px 60px',
+      maxWidth: fullBleed || wide ? 'none' : 1100,
       height: fullBleed ? '100%' : undefined,
       display: fullBleed ? 'flex' : undefined,
       flexDirection: fullBleed ? 'column' : undefined,
@@ -135,7 +136,7 @@ const fieldBase: CSSProperties = {
   fontFamily: 'inherit',
 };
 
-export function TextInput(props: { value: string; onChange: (v: string) => void; placeholder?: string; style?: CSSProperties; multiline?: boolean }) {
+export function TextInput(props: { value: string; onChange: (v: string) => void; placeholder?: string; style?: CSSProperties; multiline?: boolean; password?: boolean }) {
   if (props.multiline) {
     return (
       <textarea
@@ -147,19 +148,34 @@ export function TextInput(props: { value: string; onChange: (v: string) => void;
   }
   return (
     <input
-      type="text" value={props.value} placeholder={props.placeholder}
+      type={props.password ? 'password' : 'text'} value={props.value} placeholder={props.placeholder}
       onChange={(e) => props.onChange(e.target.value)}
       style={{ ...fieldBase, width: '100%', boxSizing: 'border-box', ...props.style }}
     />
   );
 }
 
+/** One entry per line. Keeps exactly what's typed while editing (so spaces
+ *  and new lines work) and hands back the cleaned-up list on every change. */
+export function LinesInput({ value, onChange, placeholder }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string }) {
+  const [text, setText] = useState(() => value.join('\n'));
+  return (
+    <TextInput multiline value={text} placeholder={placeholder}
+      onChange={(v) => { setText(v); onChange(v.split('\n').map((s) => s.trim()).filter(Boolean)); }} />
+  );
+}
+
 export function NumberInput(props: { value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number; style?: CSSProperties }) {
+  // What's being typed, kept as-is until the field loses focus. Most callers
+  // clamp to a minimum as you type, and showing the clamped number straight
+  // back made "2000" impossible to enter (the first "2" became "50").
+  const [typing, setTyping] = useState<string | null>(null);
   return (
     <input
-      type="number" value={Number.isFinite(props.value) ? props.value : 0}
+      type="number" value={typing ?? (Number.isFinite(props.value) ? props.value : 0)}
       min={props.min} max={props.max} step={props.step ?? 1}
-      onChange={(e) => props.onChange(parseFloat(e.target.value) || 0)}
+      onChange={(e) => { setTyping(e.target.value); props.onChange(parseFloat(e.target.value) || 0); }}
+      onBlur={() => setTyping(null)}
       style={{ ...fieldBase, width: 90, textAlign: 'right', ...props.style }}
     />
   );
@@ -179,7 +195,7 @@ export function Select<T extends string>(props: { value: T; onChange: (v: T) => 
 export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
   return (
     <button
-      onClick={() => onChange(!checked)}
+      onClick={() => onChange(!checked)} role="switch" aria-checked={checked}
       style={{
         display: 'inline-flex', alignItems: 'center', gap: 10, border: 'none', background: 'transparent',
         cursor: 'pointer', padding: 0, color: COLORS.text, fontSize: 13,
@@ -241,7 +257,7 @@ export function Button({ children, onClick, variant = 'default', disabled, title
     <button
       onClick={onClick} disabled={disabled} title={title}
       style={{
-        display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px', borderRadius: 8,
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '7px 14px', borderRadius: 8,
         fontSize: 13, fontWeight: 600, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1,
         ...palette[variant], ...style,
       }}
@@ -288,6 +304,11 @@ export function Tabs<T extends string>({ value, onChange, options }: { value: T;
   );
 }
 
+/** Fades in after a moment, so quick loads don't flash. */
+export function Loading({ what }: { what?: string }) {
+  return <div className="late" role="status" style={{ padding: 32, textAlign: 'center', fontSize: 13, color: COLORS.textDim }}>Loading{what ? ` ${what}` : ''}…</div>;
+}
+
 export function EmptyState({ title, body, action }: { title: string; body?: string; action?: ReactNode }) {
   return (
     <div style={{
@@ -297,15 +318,6 @@ export function EmptyState({ title, body, action }: { title: string; body?: stri
       {body && <div style={{ fontSize: 13, marginBottom: 16, maxWidth: 440, marginLeft: 'auto', marginRight: 'auto' }}>{body}</div>}
       {action}
     </div>
-  );
-}
-
-export function PremiumLock({ feature }: { feature: string }) {
-  return (
-    <EmptyState
-      title={`${feature} is a Premium feature`}
-      body="Upgrade on the website to use this from the desktop app too."
-    />
   );
 }
 

@@ -167,7 +167,7 @@ export default function StreamInfoPage() {
 
   return (
     <Page title="Stream Info" icon={<Pencil size={22} color={COLORS.accent} />}
-      subtitle="Change your title and category on Kick and Twitch together — no Pulse Engine rule needed.">
+      subtitle="Change your title and category on Kick and Twitch together.">
       <Section title="Title & Category">
         <Row label="Title">
           <TextInput value={title} onChange={setTitle} placeholder="What's happening on stream?" />

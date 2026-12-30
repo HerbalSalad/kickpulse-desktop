@@ -43,12 +43,13 @@ export async function getKickEmotes(slug: string): Promise<KickEmoteCatalog> {
     const data = (await res.json()) as any;
     if (!Array.isArray(data)) return EMPTY;
 
-    const channelSection = data.find((s) => s?.name !== 'Global' && s?.name !== 'Emojis');
+    // A channel can have several sections of its own, so collect them all.
+    const channelSections = data.filter((s) => s?.name !== 'Global' && s?.name !== 'Emojis');
     const globalSection = data.find((s) => s?.name === 'Global');
     const emojiSection = data.find((s) => s?.name === 'Emojis');
 
     const catalog: KickEmoteCatalog = {
-      channelEmotes: channelSection?.emotes ?? [],
+      channelEmotes: channelSections.flatMap((s) => s?.emotes ?? []),
       globalEmotes: globalSection?.emotes ?? [],
       emojis: emojiSection?.emotes ?? [],
     };

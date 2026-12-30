@@ -20,7 +20,8 @@
 //     "switch an OBS scene" need directly.
 import { useEffect, useState } from 'react';
 import { ShieldCheck, Check, X, Ban, Clock, MessagesSquare } from 'lucide-react';
-import { Page, Section, Row, TextInput, NumberInput, Select, Button, IconButton, EmptyState, COLORS, Tabs } from '../components/ui';
+import { Page, Loading, Section, Row, TextInput, NumberInput, Select, Button, IconButton, EmptyState, COLORS, Tabs } from '../components/ui';
+import { attempt } from '../lib/attempt';
 
 type Tab = 'pending' | 'moderate' | 'chat-mode';
 
@@ -49,15 +50,15 @@ export default function ModerationPage() {
 
   const total = songRequests.length + redemptions.length + donations.length;
 
-  const resolveSong = async (id: string, status: 'approved' | 'denied') => { await window.kickpulseDesktop.moderation.resolveSongRequest(id, status); await load(); };
-  const resolveRedemption = async (id: string, status: 'fulfilled' | 'rejected') => { await window.kickpulseDesktop.moderation.resolveRedemption(id, status); await load(); };
-  const approveDonation = async (id: string) => { await window.kickpulseDesktop.moderation.approveDonation(id); await load(); };
-  const dismissDonation = async (id: string) => { await window.kickpulseDesktop.moderation.dismissDonation(id); await load(); };
+  const resolveSong = async (id: string, status: 'approved' | 'denied') => { await attempt('That', () => window.kickpulseDesktop.moderation.resolveSongRequest(id, status)); await load(); };
+  const resolveRedemption = async (id: string, status: 'fulfilled' | 'rejected') => { await attempt('That', () => window.kickpulseDesktop.moderation.resolveRedemption(id, status)); await load(); };
+  const approveDonation = async (id: string) => { await attempt('That', () => window.kickpulseDesktop.moderation.approveDonation(id)); await load(); };
+  const dismissDonation = async (id: string) => { await attempt('That', () => window.kickpulseDesktop.moderation.dismissDonation(id)); await load(); };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   return (
-    <Page title="Moderation" icon={<ShieldCheck size={22} color={COLORS.accent} />} subtitle="Everything waiting on a decision, and a real timeout/ban form.">
+    <Page title="Moderation" icon={<ShieldCheck size={22} color={COLORS.accent} />} subtitle="Approve requests and donations, time out or ban viewers, and change chat modes.">
       <Tabs value={tab} onChange={(v) => setTab(v as Tab)} options={[
         { value: 'pending', label: `Pending (${total})`, icon: <ShieldCheck size={14} /> },
         { value: 'moderate', label: 'Ban / Timeout', icon: <Ban size={14} /> },

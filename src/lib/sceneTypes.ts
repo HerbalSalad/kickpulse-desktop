@@ -285,34 +285,14 @@ export interface SceneFirePayload {
   // that never sets it.
   months?: number | string;
   // extraTokens (2026-10-15) — lets a caller (Alert Studio's own richer
-  // token vocabulary — {eventText}/{eventVerb}/{subType}/{amountText}, see
-  // studioTokens.ts) participate in the SAME substitution/escaping/color-
+  // token vocabulary — {eventText}/{eventVerb}/{subType}/{amountText})
+  // participate in the SAME substitution/escaping/color-
   // wrapping pass sceneTokens.ts's resolveSceneTokens already does for
   // {username}/{amount}/etc, instead of a second, parallel text-substitution
   // pipeline that would have to reimplement that escaping by hand. Unset
   // for every real Pulse Scene firing (nothing sets it), so this is purely
   // additive.
   extraTokens?: Record<string, string>;
-}
-
-// ─── Alert Studio (2026-10-15) ─────────────────────────────────────────────
-// A deliberately extends PulseScene, not a parallel reinvention — see
-// studioTokens.ts's own file header for why Alert Studio scenes can reuse
-// literally every SceneElementView/SceneBackgroundView render path already
-// built for Pulse Scenes above, with only `kinds`/`minAmount` added on top
-// (the real, additional thing Alert Studio needs: WHICH event kind(s) a
-// scene plays for, and — for an amount-based kind — at what tier).
-export interface AlertScene extends PulseScene {
-  kinds: string[];     // StudioEventType values (see studioTokens.ts) — a kind belongs to at most one scene (or one PER TIER for an amount-based kind)
-  minAmount?: number;  // amount-tier floor for AMOUNT_BASED_KINDS; unset/0 = the base tier
-}
-
-export interface AlertStudioConfig {
-  id?: string;
-  configName?: string;
-  broadcasterId?: string;
-  scenes: AlertScene[];
-  platforms: { kick: boolean; twitch: boolean };
 }
 
 // ─── Element/scene factories (2026-10-15) — this app's own Scenes editor
@@ -335,62 +315,6 @@ export function newTextElement(partial?: Partial<TextElement>): TextElement {
   };
 }
 
-export function newMediaElement(partial?: Partial<MediaElement>): MediaElement {
-  return {
-    id: uid(), type: 'media', x: 32, y: 12, w: 36, h: 42, opacity: 100, visible: true, delay: 0, rotation: 0,
-    url: '', fit: 'contain', loop: true, entrance: 'zoom',
-    border: { style: 'none', color1: '00ff9d', color2: '00ffff', width: 6, speed: 3 },
-    glow: false, glowColor: '00ff9d', glowAmount: 30, borderRadius: 16,
-    ...partial,
-  };
-}
-
-export function newLightElement(partial?: Partial<LightElement>): LightElement {
-  return {
-    id: uid(), type: 'light', x: 40, y: 30, w: 20, h: 20, opacity: 80, visible: true, delay: 0, rotation: 0,
-    color: '00ff9d', intensity: 70, anim: 'pulse', speed: 3, feather: 72,
-    ...partial,
-  };
-}
-
-export function newShapeElement(partial?: Partial<ShapeElement>): ShapeElement {
-  return {
-    id: uid(), type: 'shape', x: 25, y: 15, w: 50, h: 50, opacity: 70, visible: true, delay: 0, rotation: 0,
-    shapeKind: 'hexagon', strokeColor: '00ff9d', strokeColor2: '00ffff', strokeWidth: 1.2,
-    fillEnabled: false, fillColor: '00ff9d', fillOpacity: 0.08, glow: true, anim: 'spin', speed: 12,
-    ...partial,
-  };
-}
-
-export function newFillElement(partial?: Partial<FillElement>): FillElement {
-  return {
-    id: uid(), type: 'fill', x: 10, y: 80, w: 80, h: 10, opacity: 100, visible: true, delay: 0, rotation: 0,
-    fillMode: 'solid', color: '00ff9d', color2: '9146ff', gradientAngle: 90, fillOpacity: 1,
-    shape: 'rect', skew: 20, borderRadius: 8, borderEnabled: false, borderColor: 'ffffff', borderWidth: 2,
-    entrance: 'none', entranceSpeed: 0.6,
-    ...partial,
-  };
-}
-
-export function newCounterElement(partial?: Partial<CounterElement>): CounterElement {
-  return {
-    id: uid(), type: 'counter', x: 25, y: 40, w: 50, h: 20, opacity: 100, visible: true, delay: 0.2, rotation: 0,
-    source: 'amount', fixedValue: 100, prefix: '', suffix: '', fontFamily: 'Inter', fontSize: 72, color: 'ffffff',
-    depth: 6, depthColor: '00ff9d', glowColor: '00ff9d', glowAmount: 20, countEnabled: true, countDuration: 1.4,
-    bgEnabled: false, bgColor: '000000', bgOpacity: 0.55, padding: 16, borderRadius: 14,
-    ...partial,
-  };
-}
-
-export function newContainerElement(partial?: Partial<ContainerElement>): ContainerElement {
-  return {
-    id: uid(), type: 'container', x: 12, y: 55, w: 76, h: 32, opacity: 100, visible: true, delay: 0, rotation: 0,
-    bgColor: '000000', bgOpacity: 0.5, borderColor: '00ff9d', borderWidth: 2, borderRadius: 16,
-    glow: true, glowColor: '00ff9d', glowAmount: 20, ambientAnim: 'none', ambientColor: 'ffffff', ambientSpeed: 3,
-    ...partial,
-  };
-}
-
 export function newPulseScene(name: string): PulseScene {
   return {
     id: uid(), name, duration: 6, soundUrl: '', soundVolume: 80,
@@ -398,10 +322,6 @@ export function newPulseScene(name: string): PulseScene {
     background: { ...DEFAULT_SCENE_BACKGROUND },
     elements: [newTextElement()],
   };
-}
-
-export function newAlertScene(name: string, kinds: string[] = [], minAmount?: number): AlertScene {
-  return { ...newPulseScene(name), kinds, minAmount };
 }
 
 const VIDEO_EXTENSIONS = ['webm', 'mp4', 'mov', 'ogv'];

@@ -8,7 +8,7 @@
 // the direct ask that drove this split.
 import { loadConfig, saveConfig } from './store';
 import * as lights from './lights-manager';
-import * as lightScenes from './light-scenes';
+import { hueSatToHex } from './lights/color';
 import { getOverlayWindow } from './overlay-window';
 import type { LightReaction } from './types';
 
@@ -53,52 +53,67 @@ export function deleteReaction(id: string): void {
 }
 
 // ── Playback ────────────────────────────────────────────────────────────
-// `timer` (2026-10-18) — only set for playMode 'timed': fires handle.stopped
-// after durationSeconds, which the playback loop below already checks at
-// the same points an explicit Stop does (so a timed reaction auto-ends with
-// identical granularity/latency to clicking Stop by hand — at most one
-// step's own duration late, never mid-step).
-interface PlaybackHandle { stopped: boolean; timer?: ReturnType<typeof setTimeout> }
+// Lights are borrowed through lights-manager's applyEffect/releaseEffect, so
+// going back to the active Light Scene (or, with no Scene, to exactly what
+// each light was showing) and sharing lights with a flash or a second
+// Reaction are all handled there.
+interface PlaybackHandle { stopped: boolean; timer?: ReturnType<typeof setTimeout>; wake?: () => void }
 const running = new Map<string, PlaybackHandle>();
+const ownerFor = (id: string) => `reaction:${id}`;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+let notifyRunning: (ids: string[]) => void = () => {};
+/** main.ts uses this to keep the Reactions page's Play/Stop buttons right
+ *  when a Reaction ends on its own or is fired by a rule. */
+export function onRunningChange(cb: (ids: string[]) => void): void { notifyRunning = cb; }
+
+function stopHandle(handle: PlaybackHandle): void {
+  handle.stopped = true;
+  clearTimeout(handle.timer);
+  handle.wake?.();
 }
 
+/** Holds for `ms` (or indefinitely), or until stopped — whichever is first. */
+function hold(ms: number | null, handle: PlaybackHandle): Promise<void> {
+  if (handle.stopped) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = ms === null ? undefined : setTimeout(resolve, ms);
+    handle.wake = () => { clearTimeout(t); resolve(); };
+  });
+}
+
+// Any hue, always saturated — a fully random RGB value is often near-black or grey.
 function randomHexColor(): string {
-  return Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
+  return hueSatToHex(Math.floor(Math.random() * 65535), 215 + Math.floor(Math.random() * 40));
 }
 
-async function applyStep(step: LightReaction['steps'][number]): Promise<void> {
-  await Promise.all(
-    Object.entries(step.targets).map(([target, t]) =>
-      lights
-        .setDeviceState(target, { on: t.on, brightness: t.brightness, color: t.random ? randomHexColor() : t.color, transitionMs: t.transitionMs })
-        .catch((err) => console.error(`[light-reactions] step failed for target ${target}`, err?.message || err))
-    )
-  );
+function applyStep(owner: string, step: LightReaction['steps'][number]): void {
+  for (const [target, t] of Object.entries(step.targets)) {
+    lights
+      .applyEffect(owner, target, { on: t.on, brightness: t.brightness, color: t.random ? randomHexColor() : t.color, transitionMs: t.transitionMs })
+      .catch((err) => console.error('[light-reactions] step failed —', err?.message || err));
+  }
+}
+
+function finish(id: string, handle: PlaybackHandle): void {
+  stopHandle(handle);
+  // Only the instance that's STILL the current one for this id gives the
+  // lights back — a run superseded by a newer fireReaction() must not.
+  if (running.get(id) !== handle) return;
+  running.delete(id);
+  notifyRunning(listRunningReactionIds());
+  lights.releaseEffect(ownerFor(id), { returnToScene: true })
+    .catch((err) => console.error('[light-reactions] restore failed —', err?.message || err));
 }
 
 export function listRunningReactionIds(): string[] {
   return [...running.keys()];
 }
 
-/** Stops a running Reaction AND restores whichever Light Scene is currently
- *  active — "return to the same mood it was" applies whether the Reaction
- *  finished on its own or was interrupted. A no-op (no Scene call) if
- *  nothing's active. */
+/** Stops a running Reaction — the lights go back to normal exactly as if it
+ *  had finished on its own. A no-op if it isn't running. */
 export function stopReaction(id: string): void {
   const handle = running.get(id);
-  if (handle) {
-    handle.stopped = true;
-    if (handle.timer) clearTimeout(handle.timer);
-  }
-  running.delete(id);
-  lightScenes.applyActiveScene().catch(() => {});
-}
-
-export function firePreset(id: string): { ok: boolean; error?: string } {
-  return fireReaction(id);
+  if (handle) finish(id, handle);
 }
 
 export function fireReaction(id: string): { ok: boolean; error?: string } {
@@ -106,26 +121,15 @@ export function fireReaction(id: string): { ok: boolean; error?: string } {
   if (!reaction) return { ok: false, error: 'Reaction not found' };
   if (!reaction.steps.length) return { ok: false, error: 'This reaction has no steps' };
 
-  // Stop (and restore-scene) any instance of THIS reaction already running
-  // before starting fresh — but skip the scene restore for that stop, since
-  // we're about to immediately override it anyway; only the FINAL stop
-  // (natural end or explicit Stop) should restore the scene.
   const already = running.get(id);
-  if (already) {
-    already.stopped = true;
-    if (already.timer) clearTimeout(already.timer);
-    running.delete(id);
-  }
+  if (already) stopHandle(already); // start over, without giving the lights back in between
 
   const handle: PlaybackHandle = { stopped: false };
   running.set(id, handle);
+  notifyRunning(listRunningReactionIds());
 
-  // 'timed' — auto-stop after durationSeconds, same as an explicit Stop
-  // (restores the active Scene via the natural-end branch below, since
-  // setting handle.stopped just makes the loop below end on its own).
   if (reaction.playMode === 'timed') {
-    const ms = Math.max(1, reaction.durationSeconds || 10) * 1000;
-    handle.timer = setTimeout(() => { handle.stopped = true; }, ms);
+    handle.timer = setTimeout(() => stopHandle(handle), Math.max(1, reaction.durationSeconds || 10) * 1000);
   }
 
   if (reaction.soundUrl) {
@@ -133,28 +137,18 @@ export function fireReaction(id: string): { ok: boolean; error?: string } {
   }
 
   const cycles = reaction.playMode === 'loop' || reaction.playMode === 'timed';
+  const holdsStill = cycles && reaction.steps.length === 1 && !Object.values(reaction.steps[0].targets).some((t) => t.random);
 
   (async () => {
     do {
       for (const step of reaction.steps) {
         if (handle.stopped) break;
-        await applyStep(step);
-        if (reaction.steps.length > 1 && !handle.stopped) {
-          await sleep(Math.max(50, step.durationMs || 500));
-        }
+        applyStep(ownerFor(id), step);
+        // A loop of one unchanging step has nothing to repeat — just wait.
+        await hold(holdsStill ? null : Math.max(50, step.durationMs || 500), handle);
       }
     } while (cycles && !handle.stopped);
-    // Natural end (ran out of steps, 'once' never cycles, or 'timed' just
-    // hit its own stopped flag) — restore the active Scene exactly like an
-    // explicit stop does. Only the instance that's STILL the current one
-    // for this id does this (an already-superseded run, stopped by a newer
-    // fireReaction() call above, must not clobber whatever the newer run is
-    // doing).
-    if (running.get(id) === handle) {
-      if (handle.timer) clearTimeout(handle.timer);
-      running.delete(id);
-      lightScenes.applyActiveScene().catch(() => {});
-    }
+    finish(id, handle);
   })();
 
   return { ok: true };

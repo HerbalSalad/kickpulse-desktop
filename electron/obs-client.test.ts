@@ -75,52 +75,91 @@ describe('obs-client auto-reconnect', () => {
   });
 
   it('reconnects automatically after a connection that had succeeded drops', async () => {
-    await obsClient.connectObs('ws://127.0.0.1:4455', '');
-    expect(obsClient.getObsStatus().connected).toBe(true);
+    await obsClient.client.connect('ws://127.0.0.1:4455', '');
+    expect(obsClient.client.getStatus().connected).toBe(true);
     expect(mocks.instances).toHaveLength(1);
 
     // Simulate OBS crashing/restarting mid-stream.
     mocks.instances[0].emit('ConnectionClosed');
-    expect(obsClient.getObsStatus().connected).toBe(false);
+    expect(obsClient.client.getStatus().connected).toBe(false);
 
     await sleep(3300); // scheduleReconnect's default delay (3000ms) + buffer
 
     expect(mocks.instances).toHaveLength(2); // a reconnect attempt actually fired
-    expect(obsClient.getObsStatus().connected).toBe(true); // and it succeeded
+    expect(obsClient.client.getStatus().connected).toBe(true); // and it succeeded
   }, 10_000);
 
   it('keeps retrying with backoff if OBS is still down, then recovers once it is back', async () => {
-    await obsClient.connectObs('ws://127.0.0.1:4455', '');
+    await obsClient.client.connect('ws://127.0.0.1:4455', '');
     mocks.instances[0].emit('ConnectionClosed');
 
     mocks.connectImpl = () => Promise.reject(new Error('OBS not reachable'));
     await sleep(3300); // 1st retry (~3000ms) — fails
     expect(mocks.instances).toHaveLength(2);
-    expect(obsClient.getObsStatus().connected).toBe(false);
+    expect(obsClient.client.getStatus().connected).toBe(false);
 
     mocks.connectImpl = () => Promise.resolve();
     await sleep(6500); // 2nd retry (backed off to ~6000ms) — succeeds
     expect(mocks.instances).toHaveLength(3);
-    expect(obsClient.getObsStatus().connected).toBe(true);
+    expect(obsClient.client.getStatus().connected).toBe(true);
   }, 15_000);
 
   it('does not auto-reconnect after an explicit disconnectObs() call', async () => {
-    await obsClient.connectObs('ws://127.0.0.1:4455', '');
-    await obsClient.disconnectObs();
+    await obsClient.client.connect('ws://127.0.0.1:4455', '');
+    await obsClient.client.disconnect();
     mocks.instances[0].emit('ConnectionClosed'); // a late/straggling event from the old client
 
     await sleep(3300); // well past when a reconnect would have fired, if one had been scheduled
 
     expect(mocks.instances).toHaveLength(1); // no reconnect attempt was ever made
-    expect(obsClient.getObsStatus().connected).toBe(false);
+    expect(obsClient.client.getStatus().connected).toBe(false);
   }, 10_000);
 
   it('does not loop forever if the very first connect attempt fails', async () => {
     mocks.connectImpl = () => Promise.reject(new Error('bad url'));
-    await expect(obsClient.connectObs('ws://127.0.0.1:9999', '')).rejects.toThrow();
+    await expect(obsClient.client.connect('ws://127.0.0.1:9999', '')).rejects.toThrow();
 
     await sleep(3300);
 
     expect(mocks.instances).toHaveLength(1); // never having connected, there's nothing to silently retry
   }, 10_000);
+
+  it('keeps trying on launch until OBS is opened, without showing an error', async () => {
+    mocks.connectImpl = () => Promise.reject(new Error('OBS not reachable'));
+    obsClient.client.connectInBackground('ws://127.0.0.1:4455', '');
+    await sleep(500);
+    expect(obsClient.client.getStatus()).toMatchObject({ connected: false, connecting: false, retrying: true });
+    expect(obsClient.client.getStatus().error).toBeUndefined();
+
+    mocks.connectImpl = () => Promise.resolve();
+    await sleep(3000);
+    expect(obsClient.client.getStatus()).toMatchObject({ connected: true, retrying: false });
+  }, 10_000);
+
+  it('stops retrying on a wrong password, and says so', async () => {
+    mocks.connectImpl = () => Promise.reject(Object.assign(new Error('Authentication failed.'), { code: 4009 }));
+    obsClient.client.connectInBackground('ws://127.0.0.1:4455', 'wrong');
+    await sleep(3500);
+    expect(mocks.instances).toHaveLength(1);
+    expect(obsClient.client.getStatus()).toMatchObject({ retrying: false, errorCode: 4009 });
+  }, 10_000);
+
+  it('ignores the old connection closing after a new one is up', async () => {
+    await obsClient.client.connect('ws://127.0.0.1:4455', '');
+    await obsClient.client.connect('ws://127.0.0.1:4456', '');
+    mocks.instances[0].emit('ConnectionClosed');
+    expect(obsClient.client.getStatus().connected).toBe(true);
+  });
+
+  it('a disconnect during a connection attempt wins', async () => {
+    let finish = (): void => {};
+    mocks.connectImpl = () => new Promise<void>((r) => { finish = r; });
+    const attempt = obsClient.client.connect('ws://127.0.0.1:4455', '');
+    attempt.catch(() => {});
+    await sleep(100);
+    await obsClient.client.disconnect();
+    finish();
+    await expect(attempt).rejects.toThrow();
+    expect(obsClient.client.getStatus().connected).toBe(false);
+  });
 });

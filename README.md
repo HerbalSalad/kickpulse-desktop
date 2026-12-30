@@ -1,83 +1,87 @@
 # KickPulse Desktop
 
-A full desktop app for KickPulse streamers: a HUD that plays jumpscares (and,
-going forward, other live-triggered effects) directly on your screen, over
-any game; a fully-fledged editor for your account — every widget, Overlay
-Studio, Alert Studio — running right alongside it; real OBS control; local
-file hosting for any widget; and, eventually, smart-light control.
+The Windows desktop app for KickPulse streamers. It plays jumpscares and
+Scenes on your screen over your game, controls your broadcast software and
+smart lights, listens for voice commands, and gives you native pages for
+your chat, chat bot and moderation next to the full website editors.
 
-## The core architecture decision
+## What it does
 
-Rather than rebuild Overlay Studio, Alert Studio, and every one of
-KickPulse's ~50 widget settings pages as native Electron code — weeks of
-duplicate work, and double maintenance forever after every time the website
-changes — **this app embeds the real website** for all configuration, and
-only builds genuinely new native code for what the website structurally
-can't do: draw over other apps, open a WebSocket to OBS, open a local HTTP
-server, talk to hardware on your local network.
-
-- **Overlay Studio / Alert Studio / Widgets catalog** → real
-  `kickpulsebot.com` pages, loaded in an Electron `<webview>`, in their own
-  persistent session. Log in once (same Kick/Twitch OAuth as the website),
-  it stays logged in across restarts. Zero duplicate code; every future
-  website feature just works here too, automatically.
-- **The overlay itself, OBS control, local media, lights** → real native
-  code, because only a native process can do these things at all.
-
-## How auth works
-
-Two genuinely separate credentials, for two separate purposes:
-- **API key** (Dashboard → Settings → API Keys) — same mechanism the Stream
-  Deck plugin uses. Lets this app *listen* for real-time triggers (a chat
-  command, a Pulse Engine action, the Jumpscare Meter maxing out) over the
-  same WS hub every OBS widget already uses.
-- **Website login** (inside the embedded pages) — real Kick/Twitch OAuth,
-  exactly like visiting the website directly. Lets you *edit* everything.
+- **Overlay**: one transparent, click-through, always-on-top window that
+  plays Scenes and jumpscares on the monitor you pick.
+- **Broadcast Software**: OBS and Obzidian (both obs-websocket v5) and Meld
+  Studio (WebChannel). Switch scenes, show/hide sources, start/stop stream
+  and recording, by hand or from a Pulse Engine rule.
+- **Lights**: WLED, Philips Hue, Govee (LAN Control), Elgato and Magic Home.
+  All local, no cloud. Light Scenes are the resting look, Light Reactions are
+  temporary effects that hand back to the active scene.
+- **Voice Commands** (Vosk) and live captions (whisper.cpp), both running on
+  this PC.
+- **Local Media**: serves a picked file at a stable
+  `http://127.0.0.1:47832/media/<id>` URL any widget can use.
+- **Dashboard, Chat Bot, Chat Alerts, Moderation, Community Bans, Stream
+  Info**: native pages over the same server routes the website uses.
+- **Overlay Studio, Alert Studio, Pulse Engine, Widgets**: the website's own
+  editors, embedded, so website changes show up here without a release.
 
 ## Architecture
 
 ```
-electron/
-  main.ts            — app entry: windows, global hotkey, every IPC handler
-  preload.ts          — contextBridge surface exposed to the overlay + shell
-  overlay-window.ts   — the actual trick: one transparent, click-through,
-                         always-on-top window, content swapped via IPC
-  obs-client.ts        — persistent OBS WebSocket connection (obs-websocket-js)
-  media-server.ts      — local HTTP server turning a picked file into a
-                         stable http://127.0.0.1:<port>/media/<id> URL
-  ws-client.ts         — subscribes to the same WS hub OBS widgets use
-  api.ts               — thin client for the two /desktop/* endpoints
-  store.ts             — local settings (API key, OBS connection, media library)
-src/
-  App.tsx              — the app shell: sidebar + content area
-  components/
-    Sidebar.tsx         — nav (Home / Overlay Studio / Alert Studio / Widgets
-                          / OBS Control / Local Media / Lights)
-    EmbeddedPage.tsx     — the <webview> wrapper used by every website page
-  pages/
-    HomePage.tsx         — account connect + jumpscare local override + test
-    ObsControlPage.tsx   — OBS connect, live scene/source browser, manual control
-    LocalMediaPage.tsx   — add/list/remove local files, copy their URL
-    LightsPage.tsx        — stub, not built yet
-  OverlayApp.tsx         — what renders inside the overlay window
+electron/              main process (CommonJS TypeScript)
+  main.ts              windows, sign-in and connections, live triggers from the server
+  ipc/broadcast.ts     OBS/Obzidian/Meld: page calls, Pulse Engine events, website reports
+  ipc/lights.ts        the same for lights, Light Scenes and Light Reactions
+  ipc/voice.ts         the Voice Commands page's calls
+  ipc/website.ts       page calls that go straight to the KickPulse website
+  preload.ts           the only bridge between pages and the main process;
+                       every on*() returns a function that stops listening
+  store.ts             settings on disk (atomic write, .bak copy, encrypted secrets)
+  api.ts               KickPulse server calls
+  ws-client.ts         live triggers      \ both on persistent-socket.ts, which
+  twitch-irc.ts        Twitch chat        / notices dead connections and reconnects
+  obsProtocolClient.ts shared by obs-client.ts and obzidian-client.ts
+  meld-client.ts       Meld Studio
+  lights-manager.ts    devices, live state, flash/hold
+  light-addresses.ts   finds a light again when the router changes its address
+  light-channel.ts     one queue per light: ordered commands, one saved "before" state
+  light-scenes.ts / light-reactions.ts
+  lights/              one driver per brand, plus the network scan
+  voice*.ts, whisper*  voice commands and captions
+  media-server.ts      local file server (Range requests supported)
+  updater.ts           auto-update from GitHub Releases
+src/                   renderer (React + Vite)
+  App.tsx              shell: sidebar + page
+  OverlayApp.tsx       what the overlay window shows
+  VoiceApp.tsx         hidden window that only captures the microphone
+  pages/, components/, lib/
 ```
 
-Backend additions live in kickpulse-new, not here:
-- `routes/desktop.js` — `GET /desktop/me` (identity + tier), `GET /desktop/
-  jumpscare-config` (the streamer's own configured media), both gated by the
-  same `authenticateKickOrApiKey` middleware the Stream Deck plugin's routes
-  already use.
+The server side lives in the `kickpulse-new` repo.
+
+### Things worth knowing before changing something
+
+- **Server updates to commands are not partial.** `PUT /commands/:id` resets
+  core fields that are missing, so always send them (see
+  `src/lib/commandToggle.ts`).
+- **All light changes go through `light-channel.ts`.** Writing to a driver
+  directly breaks "put it back the way it was".
+- **OBS and Obzidian use the same default port (4455).** Only the last one you
+  connected to that address reconnects by itself.
 
 ## Running it
 
 ```
 npm install
-npm run dev
+npm run dev         # Vite + Electron with reload
+npm run typecheck
+npm test
+npm run dist        # local installer, not published
 ```
 
-Opens two windows: the always-on-top overlay (invisible until something
-plays) and the main app shell. **Ctrl+Alt+J** fires the bundled sample clip
-immediately, zero login required.
+The installed app and a dev copy can't run at the same time.
+
+Overlay Display has a switch for two test shortcuts, off by default:
+**Ctrl+Alt+J** (jumpscare) and **Ctrl+Alt+S** (scene).
 
 ## Releasing an update
 
@@ -105,66 +109,11 @@ name, via `build.nsis.artifactName`) so
 always resolves to the current release with no link update needed per
 version — that's the URL the website's own download button uses.
 
-## What actually works right now (verified live, not just built)
+## Known limitations
 
-- The overlay mechanism itself — a transparent, click-through, always-on-top
-  window genuinely composites a full-screen video/image + audio over
-  whatever else is on screen, confirmed via real screen capture.
-- The full app shell — sidebar, page switching, native pages that don't
-  crash or misrender.
-- **The embedded dashboard** — confirmed live: Overlay Studio/Alert Studio/
-  Widgets all load the real website (its own real sidebar, the real Widgets
-  catalog, real widget cards) inside the app, in a persistent session.
-- **OBS control** — connects to OBS's real WebSocket server, browses real
-  scenes/sources, can switch scenes and toggle source visibility. Confirmed
-  the connection attempt and graceful failure handling both work correctly
-  (tested against OBS not running — surfaces a clear error, doesn't crash).
-- **Local media hosting** — add a file, get a stable `http://127.0.0.1:
-  47832/media/<id>` URL with HTTP Range support (so video actually streams/
-  seeks correctly), pasteable into any widget's existing "paste a URL"
-  field, on the website or in the embedded pages.
-- Once connected (API key), a real jumpscare trigger from your actual
-  stream (chat command, Pulse Engine action, meter maxing out) plays
-  locally, using your local override if set, else whatever's configured on
-  the website.
-
-## Known limitations (being honest, not hiding them)
-
-- **Fullscreen-exclusive games are not guaranteed to show the overlay** —
-  the standard always-on-top trick works reliably over borderless/windowed
-  games and the normal compositor; true exclusive fullscreen bypasses the
-  compositor entirely and needs DirectX/OpenGL/Vulkan render-hooking (what
-  MSI Afterburner/RTSS do) — fragile per engine, risks anti-cheat flags.
-  Deliberately not attempted — this is the "easy half" on purpose.
-- **OBS Game Capture won't show the overlay** — it hooks the game's own
-  rendered frame directly, not other windows drawn on top of it by the
-  compositor. *Display Capture* (or Window Capture of the desktop) will.
-- **Primary monitor only** for the overlay window — no per-display overlays
-  yet.
-- **Chat can't trigger OBS actions yet** — the OBS *connection* and manual
-  control are real and working; wiring a chat command / Pulse Engine rule
-  to actually fire an OBS action needs a new Pulse Engine action type
-  (broadcasting a new WS event this app would react to, the same way
-  `jumpscare_trigger` already works) plus website-side UI to pick a
-  scene/source — a real, separate next phase, not attempted this pass.
-- **Lights not built at all** — Philips Hue first (most common among
-  streamers), once started.
-- **No installer/packaging** — `npm run dev` only. electron-builder for a
-  real installable `.exe` is a near-term follow-up.
-- **No system-tray/background mode** — closing the main window quits the
-  whole app, including the overlay.
-- **Only one Jumpscare Meter config is ever fetched** (the oldest one) — a
-  config picker is a follow-up once someone actually has more than one.
-- **Embedded webview security**: the embedded pages run with no preload and
-  no elevated Electron APIs exposed to them — they behave like a normal
-  isolated browser tab, same as visiting kickpulsebot.com directly.
-
-## Next
-
-- Chat → OBS action pipeline (new Pulse Engine action type + website picker
-  UI + this app reacting to it — mirrors the jumpscare mechanism exactly).
-- Philips Hue integration.
-- Packaging + auto-update.
-- Multi-monitor overlay windows.
-- System tray / background mode.
-- A config picker for Jumpscare Meter once multi-config is actually used.
+- **Fullscreen-exclusive games** can hide the overlay. Use borderless or
+  windowed mode.
+- **OBS Game Capture doesn't include the overlay**, because it captures only
+  the game's own frames. Display Capture does.
+- **Some Govee models don't report their state**, so an effect can't always
+  restore exactly what they were showing.

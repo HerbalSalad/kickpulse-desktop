@@ -16,7 +16,7 @@
 // pages already do, not an error.
 import { useEffect, useRef, useState } from 'react';
 import { ImageOff, Plus, Trash2, MoreVertical } from 'lucide-react';
-import { Section, Button, IconButton, EmptyState, COLORS, CHECKER_BG } from './ui';
+import { Button, IconButton, EmptyState, COLORS, CHECKER_BG } from './ui';
 
 export interface ConfigCardItem {
   id: string;
@@ -90,13 +90,13 @@ export function ConfigCard({ item, onOpen, onDelete }: {
       }}
       onClick={onOpen}
     >
-      <div style={{ position: 'relative', aspectRatio: '16 / 9', ...CHECKER_BG }}>
+      <div style={{ position: 'relative', aspectRatio: '16 / 9', ...(item.thumbnail ? CHECKER_BG : { background: COLORS.panelAlt }) }}>
         {item.thumbnail ? (
           <img src={item.thumbnail} alt={item.name} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: COLORS.textFaint }}>
             <ImageOff size={28} />
-            <span style={{ fontSize: 11 }}>No preview yet — open to generate one</span>
+            <span style={{ fontSize: 11 }}>Open and save it to get a preview</span>
           </div>
         )}
       </div>

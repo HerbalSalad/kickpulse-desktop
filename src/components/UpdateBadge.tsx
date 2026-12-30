@@ -13,7 +13,7 @@ export default function UpdateBadge() {
 
   useEffect(() => {
     window.kickpulseDesktop.updater.getStatus().then(setStatus);
-    window.kickpulseDesktop.updater.onStatus(setStatus);
+    return window.kickpulseDesktop.updater.onStatus(setStatus);
   }, []);
 
   if (status.phase === 'idle' || status.phase === 'checking' || status.phase === 'error') return null;

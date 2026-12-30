@@ -12,30 +12,159 @@
 // sidebar") once it became clear Scenes and Reactions are a real lifecycle
 // difference, not two tabs of one thing — see electron/types.ts's own
 // LightScene/LightReaction comment.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  Plug, Plus, Trash2, RefreshCw, Wifi, Link2, Radar,
+  Plug, Plus, Trash2, RefreshCw, Wifi, Link2, Radar, Pencil,
 } from 'lucide-react';
 import {
-  Page, Section, Row, TextInput, NumberInput, ColorInput, Button, IconButton, Toggle,
+  Page, Loading, Section, Row, TextInput, NumberInput, ColorInput, Button, IconButton, Toggle,
   EmptyState, COLORS,
 } from '../components/ui';
+import { errorText } from '../lib/attempt';
+
+const api = window.kickpulseDesktop;
+const BRAND_NAMES = { wled: 'WLED', govee: 'Govee', elgato: 'Elgato', magichome: 'Magic Home/LuYa' };
+
+interface FoundLight { ip: string; name?: string; label: string; sku?: string }
+
+// The brands found by searching the local network. They only differ in this.
+interface LanBrand {
+  provider: keyof typeof BRAND_NAMES;
+  title: string;
+  about?: string;
+  ipHint?: string;
+  ipExample: string;
+  scan: () => Promise<FoundLight[]>;
+  onProgress?: typeof api.onLightsDiscoverWledProgress;
+  noneFound: string;
+  add: (ip: string, found?: FoundLight) => Promise<{ ok: boolean; error?: string }>;
+}
+const LAN_BRANDS: LanBrand[] = [
+  {
+    provider: 'wled', title: 'Add a WLED Device', ipExample: '192.168.1.50',
+    ipHint: "Found in your router's device list, or WLED's own AP setup page",
+    scan: async () => (await api.lightsDiscoverWled()).map((d) => ({ ip: d.ip, name: d.name, label: d.name })),
+    onProgress: api.onLightsDiscoverWledProgress,
+    noneFound: 'No WLED devices answered. Check that they are on the same network as this computer.',
+    add: (ip, found) => api.lightsAddWled(ip, found?.name),
+  },
+  {
+    provider: 'elgato', title: 'Add an Elgato Light', ipExample: '192.168.1.55',
+    about: 'Key Light, Key Light Air, or Ring Light — found on the same network, no app pairing needed.',
+    ipHint: "Found in your router's device list, or the Elgato Control Center app",
+    scan: async () => (await api.lightsDiscoverElgato()).map((d) => ({ ip: d.ip, name: d.name, label: d.name })),
+    onProgress: api.onLightsDiscoverElgatoProgress,
+    noneFound: 'No Elgato lights answered. Check that they are on the same network as this computer.',
+    add: (ip, found) => api.lightsAddElgato(ip, found?.name),
+  },
+  {
+    provider: 'govee', title: 'Add a Govee Light', ipExample: '192.168.1.60',
+    about: 'Needs "LAN Control" switched on for each light in the Govee Home app first (Device Settings → LAN Control) — it\'s off by default.',
+    scan: async () => {
+      const outcome = await api.lightsDiscoverGovee();
+      if (!outcome.ok) throw new Error(outcome.error || 'Scan failed');
+      return outcome.devices.map((d) => ({ ip: d.ip, sku: d.sku, label: d.sku || 'Govee light' }));
+    },
+    noneFound: 'No Govee devices answered. Make sure "LAN Control" is switched on for each light in the Govee Home app — it\'s off by default.',
+    add: (ip, found) => api.lightsAddGovee(ip, undefined, found?.sku),
+  },
+  {
+    provider: 'magichome', title: 'Add a Magic Home / LuYa Light', ipExample: '192.168.1.65',
+    about: 'The cheap WiFi RGB(W) strip/bulb controllers sold under the Magic Home, LuYa, and many other storefront names — same underlying hardware/protocol, no app pairing needed.',
+    ipHint: "Found in your router's device list, or the Magic Home/LuYa app's device settings",
+    scan: async () => (await api.lightsDiscoverMagicHome()).map((d) => ({ ip: d.ip, name: d.model, label: d.model || 'Magic Home light' })),
+    noneFound: 'No Magic Home lights answered. Check that they are on the same network as this computer.',
+    add: (ip, found) => api.lightsAddMagicHome(ip, found?.name),
+  },
+];
+
+function AddLanLight({ brand, devices, onChanged }: { brand: LanBrand; devices: LightDeviceConfig[]; onChanged: () => Promise<void> }) {
+  const [ip, setIp] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [progress, setProgress] = useState<{ scanned: number; total: number } | null>(null);
+  const [found, setFound] = useState<FoundLight[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => brand.onProgress?.(setProgress), [brand]);
+
+  const scan = async () => {
+    setScanning(true); setError(null); setFound([]); setProgress(null);
+    try {
+      const lights = await brand.scan();
+      setFound(lights);
+      if (!lights.length) setError(brand.noneFound);
+      await onChanged(); // a light that moved has its address corrected by the scan
+    } catch (err) {
+      setError(errorText(err, 'Scan failed'));
+    } finally {
+      setScanning(false); setProgress(null);
+    }
+  };
+
+  const add = async (address: string, light?: FoundLight) => {
+    setAdding(true); setError(null);
+    try {
+      const res = await brand.add(address, light);
+      if (!res.ok) { setError(res.error || 'Failed to add device'); return; }
+      if (light) setFound((prev) => prev.filter((d) => d.ip !== address));
+      else setIp('');
+      await onChanged();
+    } catch (err) {
+      setError(errorText(err, 'Failed to add device'));
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  return (
+    <Section title={brand.title} right={<Wifi size={15} color={COLORS.textDim} />}>
+      {brand.about && <div style={{ fontSize: 12, color: COLORS.textDim, marginBottom: 10 }}>{brand.about}</div>}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <Button onClick={scan} disabled={scanning}>
+          <Radar size={13} />
+          {!scanning ? 'Scan my network' : progress ? `Scanning… ${progress.scanned}/${progress.total}` : 'Scanning…'}
+        </Button>
+      </div>
+      {found.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          {found.map((d) => {
+            const already = devices.some((x) => x.provider === brand.provider && x.ip === d.ip);
+            return (
+              <div key={d.ip} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px' }}>
+                <span style={{ fontSize: 13 }}>{d.label} <span style={{ color: COLORS.textDim, fontSize: 11 }}>({d.ip})</span></span>
+                <Button variant="primary" disabled={already || adding} onClick={() => add(d.ip, d)}>{already ? 'Added' : 'Add'}</Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <Row label="Or enter the local IP manually" hint={brand.ipHint}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <TextInput value={ip} onChange={setIp} placeholder={brand.ipExample} style={{ flex: 1 }} />
+          <Button variant="primary" onClick={() => add(ip.trim())} disabled={adding || !ip.trim()}><Plus size={13} />{adding ? 'Checking…' : 'Add'}</Button>
+        </div>
+      </Row>
+      {error && <div style={{ color: '#f87171', fontSize: 12, marginTop: 6 }}>{error}</div>}
+    </Section>
+  );
+}
 
 export default function DevicesPage() {
   const [devices, setDevices] = useState<LightDeviceConfig[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    window.kickpulseDesktop.lightsListDevices().then((d) => { setDevices(d); setLoading(false); });
+    api.lightsListDevices().then(setDevices).catch(() => {}).finally(() => setLoading(false));
   }, []);
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   return (
     <Page
       title="Devices"
       icon={<Plug size={22} color={COLORS.accent} />}
-      subtitle="Smart lights (and whatever else plugs in later) — pair hardware here, then build Light Scenes/Reactions on their own pages."
+      subtitle="Add your smart lights here, then use them in Light Scenes and Light Reactions."
     >
       <MyDevicesTab devices={devices} onDevicesChange={setDevices} />
     </Page>
@@ -45,36 +174,12 @@ export default function DevicesPage() {
 function MyDevicesTab({ devices, onDevicesChange }: { devices: LightDeviceConfig[]; onDevicesChange: (d: LightDeviceConfig[]) => void }) {
   const [states, setStates] = useState<Record<string, LightState>>({});
   const [refreshing, setRefreshing] = useState(false);
-
-  const [wledIp, setWledIp] = useState('');
-  const [wledBusy, setWledBusy] = useState(false);
-  const [wledError, setWledError] = useState<string | null>(null);
-  const [wledScanning, setWledScanning] = useState(false);
-  const [wledScanProgress, setWledScanProgress] = useState<{ scanned: number; total: number } | null>(null);
-  const [wledFound, setWledFound] = useState<WledDiscoveryResult[]>([]);
-
-  const [elgatoIp, setElgatoIp] = useState('');
-  const [elgatoBusy, setElgatoBusy] = useState(false);
-  const [elgatoError, setElgatoError] = useState<string | null>(null);
-  const [elgatoScanning, setElgatoScanning] = useState(false);
-  const [elgatoScanProgress, setElgatoScanProgress] = useState<{ scanned: number; total: number } | null>(null);
-  const [elgatoFound, setElgatoFound] = useState<ElgatoDiscoveryResult[]>([]);
-
-  const [magicHomeIp, setMagicHomeIp] = useState('');
-  const [magicHomeBusy, setMagicHomeBusy] = useState(false);
-  const [magicHomeError, setMagicHomeError] = useState<string | null>(null);
-  const [magicHomeScanning, setMagicHomeScanning] = useState(false);
-  const [magicHomeFound, setMagicHomeFound] = useState<MagicHomeDiscoveryResult[]>([]);
-
-  const [goveeScanning, setGoveeScanning] = useState(false);
-  const [goveeFound, setGoveeFound] = useState<GoveeDiscoveryResult[]>([]);
-  const [goveeError, setGoveeError] = useState<string | null>(null);
-  const [goveeManualIp, setGoveeManualIp] = useState('');
-  const [goveeBusy, setGoveeBusy] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const [hueStep, setHueStep] = useState<'idle' | 'discovering' | 'pairing' | 'pick-lights'>('idle');
   const [discoveredBridges, setDiscoveredBridges] = useState<DiscoveredBridge[]>([]);
-  const [pairingBridgeIp, setPairingBridgeIp] = useState('');
   const [manualBridgeIp, setManualBridgeIp] = useState('');
   const [hueError, setHueError] = useState<string | null>(null);
   const [pairedBridges, setPairedBridges] = useState<HueBridgeConfig[]>([]);
@@ -82,196 +187,158 @@ function MyDevicesTab({ devices, onDevicesChange }: { devices: LightDeviceConfig
 
   const refreshStates = async () => {
     setRefreshing(true);
-    const live = await window.kickpulseDesktop.lightsListLiveStates();
-    setStates(Object.fromEntries(live.map((s) => [s.id, s])));
-    setRefreshing(false);
+    try {
+      const live = await api.lightsListLiveStates();
+      setStates(Object.fromEntries(live.map((s) => [s.id, s])));
+      return live;
+    } catch (err) {
+      setControlError(errorText(err, "Couldn't check your devices"));
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const loadAll = async () => {
     const [d, bridges] = await Promise.all([
-      window.kickpulseDesktop.lightsListDevices(),
-      window.kickpulseDesktop.lightsListPairedHueBridges(),
+      api.lightsListDevices(),
+      api.lightsListPairedHueBridges(),
     ]);
     onDevicesChange(d);
     setPairedBridges(bridges);
     await refreshStates();
   };
 
-  useEffect(() => { refreshStates(); }, []);
-  useEffect(() => { window.kickpulseDesktop.onLightsDiscoverWledProgress(setWledScanProgress); }, []);
-  useEffect(() => { window.kickpulseDesktop.onLightsDiscoverElgatoProgress(setElgatoScanProgress); }, []);
-
-  const addWled = async () => {
-    if (!wledIp.trim()) return;
-    setWledBusy(true); setWledError(null);
-    const res = await window.kickpulseDesktop.lightsAddWled(wledIp.trim());
-    setWledBusy(false);
-    if (!res.ok) { setWledError(res.error || 'Failed to add device'); return; }
-    setWledIp(''); await loadAll();
-  };
-
-  const scanForWled = async () => {
-    setWledScanning(true); setWledError(null); setWledFound([]); setWledScanProgress(null);
-    try { setWledFound(await window.kickpulseDesktop.lightsDiscoverWled()); }
-    catch (err: any) { setWledError(err?.message || 'Scan failed'); }
-    finally { setWledScanning(false); setWledScanProgress(null); }
-  };
-
-  const addDiscoveredWled = async (ip: string, name: string) => {
-    setWledBusy(true); setWledError(null);
-    const res = await window.kickpulseDesktop.lightsAddWled(ip, name);
-    setWledBusy(false);
-    if (!res.ok) { setWledError(res.error || 'Failed to add device'); return; }
-    setWledFound((prev) => prev.filter((d) => d.ip !== ip)); await loadAll();
-  };
-
-  const addElgato = async () => {
-    if (!elgatoIp.trim()) return;
-    setElgatoBusy(true); setElgatoError(null);
-    const res = await window.kickpulseDesktop.lightsAddElgato(elgatoIp.trim());
-    setElgatoBusy(false);
-    if (!res.ok) { setElgatoError(res.error || 'Failed to add device'); return; }
-    setElgatoIp(''); await loadAll();
-  };
-
-  const scanForElgato = async () => {
-    setElgatoScanning(true); setElgatoError(null); setElgatoFound([]); setElgatoScanProgress(null);
-    try { setElgatoFound(await window.kickpulseDesktop.lightsDiscoverElgato()); }
-    catch (err: any) { setElgatoError(err?.message || 'Scan failed'); }
-    finally { setElgatoScanning(false); setElgatoScanProgress(null); }
-  };
-
-  const addDiscoveredElgato = async (ip: string, name: string) => {
-    setElgatoBusy(true); setElgatoError(null);
-    const res = await window.kickpulseDesktop.lightsAddElgato(ip, name);
-    setElgatoBusy(false);
-    if (!res.ok) { setElgatoError(res.error || 'Failed to add device'); return; }
-    setElgatoFound((prev) => prev.filter((d) => d.ip !== ip)); await loadAll();
-  };
-
-  const addMagicHome = async () => {
-    if (!magicHomeIp.trim()) return;
-    setMagicHomeBusy(true); setMagicHomeError(null);
-    const res = await window.kickpulseDesktop.lightsAddMagicHome(magicHomeIp.trim());
-    setMagicHomeBusy(false);
-    if (!res.ok) { setMagicHomeError(res.error || 'Failed to add device'); return; }
-    setMagicHomeIp(''); await loadAll();
-  };
-
-  const scanForMagicHome = async () => {
-    setMagicHomeScanning(true); setMagicHomeError(null); setMagicHomeFound([]);
-    try { setMagicHomeFound(await window.kickpulseDesktop.lightsDiscoverMagicHome()); }
-    catch (err: any) { setMagicHomeError(err?.message || 'Scan failed'); }
-    finally { setMagicHomeScanning(false); }
-  };
-
-  const addDiscoveredMagicHome = async (ip: string, model: string) => {
-    setMagicHomeBusy(true); setMagicHomeError(null);
-    const res = await window.kickpulseDesktop.lightsAddMagicHome(ip, model);
-    setMagicHomeBusy(false);
-    if (!res.ok) { setMagicHomeError(res.error || 'Failed to add device'); return; }
-    setMagicHomeFound((prev) => prev.filter((d) => d.ip !== ip)); await loadAll();
-  };
-
-  const scanForGovee = async () => {
-    setGoveeScanning(true); setGoveeError(null); setGoveeFound([]);
-    const outcome = await window.kickpulseDesktop.lightsDiscoverGovee();
-    setGoveeScanning(false);
-    if (!outcome.ok) { setGoveeError(outcome.error || 'Scan failed'); return; }
-    setGoveeFound(outcome.devices);
-    if (outcome.devices.length === 0) {
-      setGoveeError('No Govee devices answered. Make sure "LAN Control" is switched on for each light in the Govee Home app — it\'s off by default.');
+  // Checks every light, then looks for any that didn't answer: the router may
+  // have given it a new address.
+  const refreshAndFind = async () => {
+    const live = await refreshStates();
+    if (!live?.some((s) => !s.reachable)) return;
+    setSearching(true);
+    try {
+      if (await api.lightsFindMoved()) await loadAll();
+    } catch { /* they stay marked as not responding */ } finally {
+      setSearching(false);
     }
   };
-
-  const addDiscoveredGovee = async (ip: string, sku?: string) => {
-    setGoveeBusy(true); setGoveeError(null);
-    const res = await window.kickpulseDesktop.lightsAddGovee(ip, undefined, sku);
-    setGoveeBusy(false);
-    if (!res.ok) { setGoveeError(res.error || 'Failed to add device'); return; }
-    setGoveeFound((prev) => prev.filter((d) => d.ip !== ip)); await loadAll();
-  };
-
-  const addGoveeManualIp = async () => {
-    if (!goveeManualIp.trim()) return;
-    await addDiscoveredGovee(goveeManualIp.trim());
-    setGoveeManualIp('');
-  };
+  useEffect(() => { refreshAndFind(); }, []);
+  // Stops asking the bridge once this page is closed.
+  useEffect(() => () => cancelPairingRef.current?.(), []);
 
   const startHueDiscovery = async () => {
     setHueStep('discovering'); setHueError(null);
-    setDiscoveredBridges(await window.kickpulseDesktop.lightsDiscoverHueBridges());
-    setHueStep('idle');
+    try {
+      const found = await api.lightsDiscoverHueBridges();
+      setDiscoveredBridges(found);
+      if (found.length === 0) setHueError("No bridge found. You can type its IP address below — it's in the Hue app under Settings → Bridge.");
+    } catch (err) {
+      setHueError(errorText(err, 'Search failed'));
+    } finally {
+      setHueStep('idle');
+    }
   };
 
+  // Set while pairing is polling the bridge; calling it stops the polling.
+  const cancelPairingRef = useRef<(() => void) | null>(null);
+
   const startPairing = (ip: string) => {
-    setPairingBridgeIp(ip); setHueStep('pairing'); setHueError(null);
+    cancelPairingRef.current?.();
+    setHueStep('pairing'); setHueError(null);
     let cancelled = false;
+    cancelPairingRef.current = () => { cancelled = true; };
     const tryOnce = async () => {
       if (cancelled) return;
-      const res = await window.kickpulseDesktop.lightsPairHueBridge(ip);
-      if (cancelled) return;
+      let res: Awaited<ReturnType<typeof api.lightsPairHueBridge>>;
+      try {
+        res = await api.lightsPairHueBridge(ip);
+      } catch (err) {
+        if (!cancelled) { setHueError(errorText(err, 'Pairing failed')); setHueStep('idle'); }
+        return;
+      }
+      // Cancel can land just as the button is pressed. The bridge is paired
+      // by then, so show it.
+      if (cancelled) { if (res.ok) await loadAll(); return; }
       if (res.ok) { setHueStep('idle'); await loadAll(); return; }
       if (!res.needsButtonPress) { setHueError(res.error); setHueStep('idle'); return; }
       setTimeout(tryOnce, 1500);
     };
     tryOnce();
-    return () => { cancelled = true; };
   };
-  const cancelPairing = () => { setHueStep('idle'); setPairingBridgeIp(''); };
+  const cancelPairing = () => { cancelPairingRef.current?.(); setHueStep('idle'); };
 
   const loadBridgeLights = async (bridgeIp: string) => {
-    const res = await window.kickpulseDesktop.lightsListHueBridgeLights(bridgeIp);
+    const res = await api.lightsListHueBridgeLights(bridgeIp);
     if (res.ok) setBridgeLights((prev) => ({ ...prev, [bridgeIp]: res.lights }));
     else setHueError(res.error || 'Failed to load lights');
   };
 
   const addHueLight = async (bridgeIp: string, light: HueLightInfo) => {
-    const res = await window.kickpulseDesktop.lightsAddHueLight(bridgeIp, light.id, light.name);
+    const res = await api.lightsAddHueLight(bridgeIp, light.id, light.name);
     if (!res.ok) { setHueError(res.error || 'Failed to add that light'); return; }
     await loadAll();
   };
 
-  const removeDeviceById = async (id: string) => { await window.kickpulseDesktop.lightsRemoveDevice(id); await loadAll(); };
+  const removeDeviceById = async (id: string) => { await api.lightsRemoveDevice(id); await loadAll(); };
 
   const setLight = (id: string, patch: { on?: boolean; brightness?: number; color?: string }) => {
     setStates((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], ...patch } } : prev));
-    window.kickpulseDesktop.lightsSetState(id, patch);
+    // A half-typed color code; wait for the rest.
+    if (patch.color !== undefined && !/^[0-9a-f]{6}$/i.test(patch.color)) return;
+    setControlError(null);
+    api.lightsSetState(id, patch)
+      .then((res) => { if (!res.ok) { setControlError(res.error || "That light didn't respond"); refreshStates(); } })
+      .catch((err) => setControlError(errorText(err)));
+  };
+
+  const saveName = async () => {
+    if (!renaming) return;
+    const { id, name } = renaming;
+    setRenaming(null);
+    if (!name.trim() || devices.find((d) => d.id === id)?.name === name.trim()) return;
+    await api.lightsRenameDevice(id, name.trim());
+    await loadAll();
   };
 
   return (
     <>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
-        <Button onClick={refreshStates} disabled={refreshing}><RefreshCw size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</Button>
+        <Button onClick={refreshAndFind} disabled={refreshing || searching}><RefreshCw size={14} />{refreshing ? 'Refreshing…' : searching ? 'Looking for missing lights…' : 'Refresh'}</Button>
       </div>
       <Section title="Your Devices">
+        {controlError && <div style={{ color: '#f87171', fontSize: 12, marginBottom: 10 }}>{controlError}</div>}
         {devices.length === 0 ? (
-          <EmptyState title="No devices added yet" body="Add a WLED device or pair a Philips Hue bridge below." />
+          <EmptyState title="No devices added yet" body="Scan for WLED, Elgato, Govee or Magic Home lights below, or pair a Philips Hue bridge." />
         ) : (
           devices.map((d) => {
             const s = states[d.id];
+            const where = d.ip ?? 'looking for its new address';
             return (
               <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 8px', borderBottom: `1px solid ${COLORS.border}` }}>
                 <div style={{ width: 8, height: 8, borderRadius: '50%', background: s?.reachable ? COLORS.success : COLORS.textFaint, flexShrink: 0 }} title={s?.reachable ? 'Reachable' : 'Unreachable'} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.name}</div>
+                  {renaming?.id === d.id ? (
+                    <input autoFocus value={renaming.name}
+                      onChange={(e) => setRenaming({ id: d.id, name: e.target.value })}
+                      onBlur={saveName}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setRenaming(null); }}
+                      style={{ fontSize: 13, fontWeight: 600, width: '100%', boxSizing: 'border-box', background: '#0e0e14', color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 6, padding: '3px 6px' }} />
+                  ) : (
+                    <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.name}</div>
+                  )}
                   <div style={{ fontSize: 11, color: COLORS.textDim }}>
-                    {d.provider === 'wled' ? `WLED · ${d.ip}`
-                      : d.provider === 'govee' ? `Govee · ${d.ip}`
-                      : d.provider === 'elgato' ? `Elgato · ${d.ip}`
-                      : d.provider === 'magichome' ? `Magic Home/LuYa · ${d.ip}`
-                      : 'Philips Hue'}
+                    {d.provider === 'hue' ? 'Philips Hue' : `${BRAND_NAMES[d.provider]} · ${where}`}
+                    {s && !s.reachable && ' · not responding'}
+                    {s?.stateUnknown && " · doesn't report its state, so these controls may not match it"}
                   </div>
                 </div>
                 {s?.reachable && (
                   <>
                     <Toggle checked={s.on} onChange={(v) => setLight(d.id, { on: v })} />
-                    <ColorInput value={s.color} onChange={(v) => setLight(d.id, { color: v, on: true })} bare />
-                    <div style={{ width: 90 }}>
-                      <NumberInput value={s.brightness} onChange={(v) => setLight(d.id, { brightness: v })} min={0} max={100} />
-                    </div>
+                    {/* Elgato lights are white only. */}
+                    {d.provider !== 'elgato' && <ColorInput value={s.color} onChange={(v) => setLight(d.id, { color: v, on: true })} bare />}
+                    <NumberInput value={s.brightness} onChange={(v) => setLight(d.id, { brightness: v })} min={0} max={100} />
                   </>
                 )}
+                <IconButton title="Rename" onClick={() => setRenaming({ id: d.id, name: d.name })}><Pencil size={13} /></IconButton>
                 <IconButton title="Remove" danger onClick={() => removeDeviceById(d.id)}><Trash2 size={13} /></IconButton>
               </div>
             );
@@ -279,132 +346,10 @@ function MyDevicesTab({ devices, onDevicesChange }: { devices: LightDeviceConfig
         )}
       </Section>
 
-      <Section title="Add a WLED Device" right={<Wifi size={15} color={COLORS.textDim} />}>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <Button onClick={scanForWled} disabled={wledScanning}>
-            <Radar size={13} />
-            {wledScanning ? (wledScanProgress ? `Scanning… ${wledScanProgress.scanned}/${wledScanProgress.total}` : 'Scanning…') : 'Scan my network'}
-          </Button>
-        </div>
-        {wledFound.length > 0 && (
-          <div style={{ marginBottom: 12 }}>
-            {wledFound.map((d) => {
-              const already = devices.some((x) => x.provider === 'wled' && x.ip === d.ip);
-              return (
-                <div key={d.ip} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px' }}>
-                  <span style={{ fontSize: 13 }}>{d.name} <span style={{ color: COLORS.textDim, fontSize: 11 }}>({d.ip})</span></span>
-                  <Button variant="primary" disabled={already || wledBusy} onClick={() => addDiscoveredWled(d.ip, d.name)}>{already ? 'Added' : 'Add'}</Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {!wledScanning && wledFound.length === 0 && (
-          <Row label="Or enter the local IP manually" hint="Found in your router's device list, or WLED's own AP setup page">
-            <div style={{ display: 'flex', gap: 8 }}>
-              <TextInput value={wledIp} onChange={setWledIp} placeholder="192.168.1.50" style={{ flex: 1 }} />
-              <Button variant="primary" onClick={addWled} disabled={wledBusy || !wledIp.trim()}><Plus size={13} />{wledBusy ? 'Checking…' : 'Add'}</Button>
-            </div>
-          </Row>
-        )}
-        {wledError && <div style={{ color: '#f87171', fontSize: 12, marginTop: 6 }}>{wledError}</div>}
-      </Section>
-
-      <Section title="Add an Elgato Light" right={<Wifi size={15} color={COLORS.textDim} />}>
-        <div style={{ fontSize: 12, color: COLORS.textDim, marginBottom: 10 }}>
-          Key Light, Key Light Air, or Ring Light — found on the same network, no app pairing needed.
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <Button onClick={scanForElgato} disabled={elgatoScanning}>
-            <Radar size={13} />
-            {elgatoScanning ? (elgatoScanProgress ? `Scanning… ${elgatoScanProgress.scanned}/${elgatoScanProgress.total}` : 'Scanning…') : 'Scan my network'}
-          </Button>
-        </div>
-        {elgatoFound.length > 0 && (
-          <div style={{ marginBottom: 12 }}>
-            {elgatoFound.map((d) => {
-              const already = devices.some((x) => x.provider === 'elgato' && x.ip === d.ip);
-              return (
-                <div key={d.ip} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px' }}>
-                  <span style={{ fontSize: 13 }}>{d.name} <span style={{ color: COLORS.textDim, fontSize: 11 }}>({d.ip})</span></span>
-                  <Button variant="primary" disabled={already || elgatoBusy} onClick={() => addDiscoveredElgato(d.ip, d.name)}>{already ? 'Added' : 'Add'}</Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {!elgatoScanning && elgatoFound.length === 0 && (
-          <Row label="Or enter the local IP manually" hint="Found in your router's device list, or the Elgato Control Center app">
-            <div style={{ display: 'flex', gap: 8 }}>
-              <TextInput value={elgatoIp} onChange={setElgatoIp} placeholder="192.168.1.55" style={{ flex: 1 }} />
-              <Button variant="primary" onClick={addElgato} disabled={elgatoBusy || !elgatoIp.trim()}><Plus size={13} />{elgatoBusy ? 'Checking…' : 'Add'}</Button>
-            </div>
-          </Row>
-        )}
-        {elgatoError && <div style={{ color: '#f87171', fontSize: 12, marginTop: 6 }}>{elgatoError}</div>}
-      </Section>
-
-      <Section title="Add a Govee Light" right={<Radar size={15} color={COLORS.textDim} />}>
-        <div style={{ fontSize: 12, color: COLORS.textDim, marginBottom: 10 }}>
-          Needs "LAN Control" switched on for each light in the Govee Home app first (Device Settings → LAN Control) — it's off by default.
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <Button onClick={scanForGovee} disabled={goveeScanning}><Radar size={13} />{goveeScanning ? 'Scanning…' : 'Scan my network'}</Button>
-        </div>
-        {goveeFound.length > 0 && (
-          <div style={{ marginBottom: 12 }}>
-            {goveeFound.map((d) => {
-              const already = devices.some((x) => x.provider === 'govee' && x.ip === d.ip);
-              return (
-                <div key={d.ip} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px' }}>
-                  <span style={{ fontSize: 13 }}>{d.sku || 'Govee light'} <span style={{ color: COLORS.textDim, fontSize: 11 }}>({d.ip})</span></span>
-                  <Button variant="primary" disabled={already || goveeBusy} onClick={() => addDiscoveredGovee(d.ip, d.sku)}>{already ? 'Added' : 'Add'}</Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        <Row label="Or enter the local IP manually">
-          <div style={{ display: 'flex', gap: 8 }}>
-            <TextInput value={goveeManualIp} onChange={setGoveeManualIp} placeholder="192.168.1.60" style={{ flex: 1 }} />
-            <Button variant="primary" onClick={addGoveeManualIp} disabled={goveeBusy || !goveeManualIp.trim()}><Plus size={13} />{goveeBusy ? 'Adding…' : 'Add'}</Button>
-          </div>
-        </Row>
-        {goveeError && <div style={{ color: '#f87171', fontSize: 12, marginTop: 6 }}>{goveeError}</div>}
-      </Section>
-
-      <Section title="Add a Magic Home / LuYa Light" right={<Radar size={15} color={COLORS.textDim} />}>
-        <div style={{ fontSize: 12, color: COLORS.textDim, marginBottom: 10 }}>
-          The cheap WiFi RGB(W) strip/bulb controllers sold under the Magic Home, LuYa, and many other storefront names — same underlying hardware/protocol, no app pairing needed.
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-          <Button onClick={scanForMagicHome} disabled={magicHomeScanning}><Radar size={13} />{magicHomeScanning ? 'Scanning…' : 'Scan my network'}</Button>
-        </div>
-        {magicHomeFound.length > 0 && (
-          <div style={{ marginBottom: 12 }}>
-            {magicHomeFound.map((d) => {
-              const already = devices.some((x) => x.provider === 'magichome' && x.ip === d.ip);
-              return (
-                <div key={d.ip} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px' }}>
-                  <span style={{ fontSize: 13 }}>{d.model || 'Magic Home light'} <span style={{ color: COLORS.textDim, fontSize: 11 }}>({d.ip})</span></span>
-                  <Button variant="primary" disabled={already || magicHomeBusy} onClick={() => addDiscoveredMagicHome(d.ip, d.model)}>{already ? 'Added' : 'Add'}</Button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {!magicHomeScanning && magicHomeFound.length === 0 && (
-          <Row label="Or enter the local IP manually" hint="Found in your router's device list, or the Magic Home/LuYa app's device settings">
-            <div style={{ display: 'flex', gap: 8 }}>
-              <TextInput value={magicHomeIp} onChange={setMagicHomeIp} placeholder="192.168.1.65" style={{ flex: 1 }} />
-              <Button variant="primary" onClick={addMagicHome} disabled={magicHomeBusy || !magicHomeIp.trim()}><Plus size={13} />{magicHomeBusy ? 'Checking…' : 'Add'}</Button>
-            </div>
-          </Row>
-        )}
-        {magicHomeError && <div style={{ color: '#f87171', fontSize: 12, marginTop: 6 }}>{magicHomeError}</div>}
-      </Section>
+      {LAN_BRANDS.map((brand) => <AddLanLight key={brand.provider} brand={brand} devices={devices} onChanged={loadAll} />)}
 
       <Section title="Add a Philips Hue Bridge" right={<Link2 size={15} color={COLORS.textDim} />}>
+        {hueStep === 'discovering' && <div style={{ fontSize: 13, color: COLORS.textDim }}>Looking for bridges…</div>}
         {hueStep === 'idle' && (
           <>
             <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>

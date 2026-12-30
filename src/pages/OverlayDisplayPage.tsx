@@ -9,7 +9,7 @@
 // independent things that can easily disagree.
 import { useEffect, useState } from 'react';
 import { Monitor, Sparkles, Clapperboard } from 'lucide-react';
-import { Page, Section, Button, COLORS } from '../components/ui';
+import { Page, Loading, Section, Button, COLORS, Toggle } from '../components/ui';
 
 export default function OverlayDisplayPage() {
   const [displays, setDisplays] = useState<DisplayOption[]>([]);
@@ -18,6 +18,7 @@ export default function OverlayDisplayPage() {
   const [loading, setLoading] = useState(true);
   const [flashing, setFlashing] = useState(false);
   const [sceneError, setSceneError] = useState<string | null>(null);
+  const [hotkeys, setHotkeys] = useState(false);
 
   const refresh = async () => {
     const [list, status] = await Promise.all([
@@ -31,6 +32,7 @@ export default function OverlayDisplayPage() {
 
   useEffect(() => {
     refresh().finally(() => setLoading(false));
+    window.kickpulseDesktop.getConfig().then((cfg) => setHotkeys(!!cfg.testHotkeysEnabled));
   }, []);
 
   const pick = async (id: number | null) => {
@@ -50,19 +52,24 @@ export default function OverlayDisplayPage() {
   // overlay display page as thats the only place they are really
   // relevant." Jumpscare's own test button was dropped outright, not moved
   // — not kept here either.
+  const toggleHotkeys = async (next: boolean) => {
+    setHotkeys(next);
+    await window.kickpulseDesktop.setTestHotkeys(next);
+  };
+
   const testScene = async () => {
     setSceneError(null);
     const res = await window.kickpulseDesktop.testScene();
     if (!res.ok) setSceneError(res.error || 'Could not play a scene');
   };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   return (
     <Page
       title="Overlay Display"
       icon={<Monitor size={22} color={COLORS.accent} />}
-      subtitle="Which physical monitor jumpscares and Scenes actually appear on — separate from which OBS scene/source shows your widgets."
+      subtitle="Choose which monitor shows jumpscares and Scenes. This doesn't affect the widgets in OBS."
     >
       <Section title="Status">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
@@ -93,8 +100,14 @@ export default function OverlayDisplayPage() {
         <p style={{ fontSize: 11, color: COLORS.textFaint, marginTop: 8, marginBottom: 0 }}>
           Plays the first Pulse Scene on your account (website → Scenes) with placeholder text — or a bundled
           sample scene if you haven't built one yet — on the real overlay window above, so you can confirm both
-          that it looks right AND that it's showing up on the monitor you expect. Or press Ctrl+Alt+S anytime.
+          that it looks right AND that it's showing up on the monitor you expect.
         </p>
+        <div style={{ marginTop: 12 }}>
+          <Toggle checked={hotkeys} onChange={toggleHotkeys} label="Test shortcuts: Ctrl+Alt+S plays a scene, Ctrl+Alt+J a jumpscare" />
+          <p style={{ fontSize: 11, color: COLORS.textFaint, margin: '6px 0 0' }}>
+            These work everywhere, even mid-stream in another program, so leave them off unless you're testing.
+          </p>
+        </div>
         {sceneError && <div style={{ color: '#f87171', fontSize: 13, marginTop: 8 }}>{sceneError}</div>}
       </Section>
 

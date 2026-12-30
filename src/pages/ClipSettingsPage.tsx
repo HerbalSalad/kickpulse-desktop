@@ -7,7 +7,8 @@
 // the same clip_settings row.
 import { useState, useEffect, useCallback } from 'react';
 import { Scissors } from 'lucide-react';
-import { Page, Section, Button, COLORS } from '../components/ui';
+import { Page, Loading, Section, Button, COLORS } from '../components/ui';
+import { attempt, errorText } from '../lib/attempt';
 
 type Permission = 'everyone' | 'subscriber' | 'vip' | 'moderator' | 'broadcaster';
 
@@ -53,11 +54,12 @@ export default function ClipSettingsPage() {
   const [settings, setSettings] = useState<ClipSettingsData>(DEFAULTS);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     window.kickpulseDesktop.clipSettings.get()
       .then(data => setSettings({ ...DEFAULTS, ...data }))
-      .catch(() => {})
+      .catch((e) => setLoadError(errorText(e, 'Failed to load')))
       .finally(() => setLoaded(true));
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -68,15 +70,15 @@ export default function ClipSettingsPage() {
 
   const save = async () => {
     setSaving(true);
-    await window.kickpulseDesktop.clipSettings.set(settings).catch(() => {});
+    await attempt('Saving', () => window.kickpulseDesktop.clipSettings.set(settings));
     setSaving(false);
   };
 
-  if (!loaded) return null;
+  if (!loaded) return <Loading />;
 
   return (
     <Page title="Clip Settings" icon={<Scissors size={22} color={COLORS.accent} />}
-      subtitle="Who can use !clip, and what the bot says — needs the Connections page's Kick Clips login to actually work">
+      subtitle="Who can use !clip, and what the bot says — needs the Kick Clips login on the Connections page.">
       <Section title="Who Can Use !clip">
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {PERM_OPTIONS.map(p => (
@@ -110,7 +112,8 @@ export default function ClipSettingsPage() {
         />
       </Section>
 
-      <Button variant="primary" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
+      {loadError && <p style={{ fontSize: 13, color: '#fca5a5' }}>Couldn't load your saved settings ({loadError}). Open this page again to retry; saving is off so they don't get overwritten.</p>}
+      <Button variant="primary" onClick={save} disabled={saving || !!loadError}>{saving ? 'Saving…' : 'Save'}</Button>
     </Page>
   );
 }

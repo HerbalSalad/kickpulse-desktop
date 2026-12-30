@@ -1,4 +1,6 @@
 import { useMemo, useState, type CSSProperties } from 'react';
+import { Blocks } from 'lucide-react';
+import { Page, TextInput, EmptyState, COLORS } from '../components/ui';
 import { WIDGET_CATALOG } from '../lib/widgetCatalog';
 
 interface WidgetsPageProps {
@@ -22,28 +24,12 @@ export default function WidgetsPage({ isPremium, onOpen }: WidgetsPageProps) {
   }, [category, search]);
 
   return (
-    <div style={{ padding: 28 }}>
-      <h1 style={{ fontSize: 22, marginBottom: 4 }}>Widgets</h1>
-      <p style={{ color: '#9ca3af', fontSize: 13, marginTop: 0, marginBottom: 16 }}>
-        {WIDGET_CATALOG.length} widgets. Click one to edit its real settings directly — same data your OBS
-        sources already read.
-      </p>
-
+    <Page
+      title="Widgets" icon={<Blocks size={22} color={COLORS.accent} />} wide
+      subtitle={`${WIDGET_CATALOG.length} widgets. Click one to edit its settings. Changes go straight to the sources already in OBS.`}
+    >
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <input
-          placeholder="Search widgets…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          style={{
-            padding: '7px 12px',
-            borderRadius: 8,
-            border: '1px solid #374151',
-            background: '#0f1117',
-            color: '#fff',
-            fontSize: 13,
-            minWidth: 200,
-          }}
-        />
+        <TextInput value={search} onChange={setSearch} placeholder="Search widgets…" style={{ width: 220 }} />
         {CATEGORIES.map((c) => (
           <button
             key={c}
@@ -54,7 +40,7 @@ export default function WidgetsPage({ isPremium, onOpen }: WidgetsPageProps) {
               border: 'none',
               fontSize: 12,
               cursor: 'pointer',
-              background: category === c ? '#7c3aed' : '#1a1a22',
+              background: category === c ? COLORS.accent : '#1b1b24',
               color: category === c ? '#fff' : '#9ca3af',
             }}
           >
@@ -90,13 +76,14 @@ export default function WidgetsPage({ isPremium, onOpen }: WidgetsPageProps) {
           );
         })}
       </div>
-    </div>
+      {filtered.length === 0 && <EmptyState title="No widgets match" body="Try another word or category." />}
+    </Page>
   );
 }
 
 const cardStyle: CSSProperties = {
-  background: '#111827',
-  borderRadius: 10,
+  background: COLORS.panel,
+  borderRadius: 12,
   padding: 14,
   border: '1px solid rgba(255,255,255,0.06)',
   cursor: 'pointer',

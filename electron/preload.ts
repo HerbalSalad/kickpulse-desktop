@@ -42,6 +42,14 @@ import type { MagicHomeDiscoveryResult } from './lights/magichome';
 import type { KickEmoteCatalog } from './kick-emotes';
 import type { TwitchEmoteInfo } from './api';
 
+/** Subscribes to a channel; returns the function that unsubscribes. Pages come
+ *  and go, so each one has to be able to take its own listener with it. */
+function listen<T>(channel: string, cb: (value: T) => void): () => void {
+  const handler = (_e: unknown, value: T) => cb(value);
+  ipcRenderer.on(channel, handler);
+  return () => { ipcRenderer.removeListener(channel, handler); };
+}
+
 contextBridge.exposeInMainWorld('kickpulseOverlay', {
   onPlayJumpscare: (cb: (payload: JumpscarePayload) => void) => {
     ipcRenderer.on('play-jumpscare', (_e, payload: JumpscarePayload) => cb(payload));
@@ -64,9 +72,15 @@ contextBridge.exposeInMainWorld('kickpulseOverlay', {
 // recognition (Vosk, confidence, partial results) runs in the main process
 // (electron/voiceCommands.ts), so this bridge only ever needs to carry raw
 // audio frames up, nothing model-related down.
+// Remembered here because the main process sends it as soon as the page has
+// loaded, which can be before the page has started listening.
+let voiceInputDevice: { id: string | null } | null = null;
+ipcRenderer.on('voice:set-input-device', (_e, id: string | null) => { voiceInputDevice = { id }; });
+
 contextBridge.exposeInMainWorld('kickpulseVoice', {
-  onSetInputDevice: (cb: (deviceId: string | null) => void) => {
-    ipcRenderer.on('voice:set-input-device', (_e, deviceId: string | null) => cb(deviceId));
+  onSetInputDevice: (cb: (deviceId: string | null) => void): (() => void) => {
+    if (voiceInputDevice) cb(voiceInputDevice.id);
+    return listen('voice:set-input-device', cb);
   },
   sendAudioFrame: (frame: ArrayBuffer) => ipcRenderer.send('voice:audio-frame', frame),
 });
@@ -88,6 +102,7 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   // current minimizeToTrayOnClose value; this is just the setter.
   setMinimizeToTray: (enabled: boolean): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('config:set-minimize-to-tray', enabled),
+  setTestHotkeys: (enabled: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('config:set-test-hotkeys', enabled),
 
   // Custom title bar (2026-10-20) — main window is frame: false now, so
   // TitleBar.tsx drives minimize/maximize/close itself over IPC.
@@ -96,12 +111,8 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   windowClose: (): Promise<void> => ipcRenderer.invoke('window:close'),
   windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
-  onWindowMaximizedChange: (cb: (maximized: boolean) => void) => {
-    ipcRenderer.on('window:maximized-change', (_e, maximized: boolean) => cb(maximized));
-  },
-  onStatus: (cb: (status: DesktopStatus) => void) => {
-    ipcRenderer.on('status-update', (_e, status: DesktopStatus) => cb(status));
-  },
+  onWindowMaximizedChange: (cb: (maximized: boolean) => void): (() => void) => listen('window:maximized-change', cb),
+  onStatus: (cb: (status: DesktopStatus) => void): (() => void) => listen('status-update', cb),
 
   testJumpscare: (): Promise<void> => ipcRenderer.invoke('test-jumpscare'),
   testScene: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('scenes:test'),
@@ -135,9 +146,7 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   obsStopStream: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('obs:stop-stream'),
   obsStartRecord: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('obs:start-record'),
   obsStopRecord: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('obs:stop-record'),
-  onObsStatus: (cb: (status: ObsStatus) => void) => {
-    ipcRenderer.on('obs-status-update', (_e, status: ObsStatus) => cb(status));
-  },
+  onObsStatus: (cb: (status: ObsStatus) => void): (() => void) => listen('obs-status-update', cb),
 
   // Obzidian control (2026-11-08) — same shape as the OBS bridge above; it
   // speaks the identical real obs-websocket v5 protocol.
@@ -155,9 +164,7 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   obzidianStopStream: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('obzidian:stop-stream'),
   obzidianStartRecord: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('obzidian:start-record'),
   obzidianStopRecord: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('obzidian:stop-record'),
-  onObzidianStatus: (cb: (status: ObsStatus) => void) => {
-    ipcRenderer.on('obzidian-status-update', (_e, status: ObsStatus) => cb(status));
-  },
+  onObzidianStatus: (cb: (status: ObsStatus) => void): (() => void) => listen('obzidian-status-update', cb),
 
   // Meld Studio control (2026-10-25) — same shape as the OBS bridge above.
   meldGetStatus: (): Promise<MeldStatus> => ipcRenderer.invoke('meld:get-status'),
@@ -173,27 +180,23 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   meldStopStream: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('meld:stop-stream'),
   meldStartRecord: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('meld:start-record'),
   meldStopRecord: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('meld:stop-record'),
-  onMeldStatus: (cb: (status: MeldStatus) => void) => {
-    ipcRenderer.on('meld-status-update', (_e, status: MeldStatus) => cb(status));
-  },
+  onMeldStatus: (cb: (status: MeldStatus) => void): (() => void) => listen('meld-status-update', cb),
 
   // Lights — WLED (local HTTP, no auth) + Philips Hue (local bridge,
   // physical-button pairing). See electron/lights-manager.ts.
   lightsListDevices: (): Promise<LightDeviceConfig[]> => ipcRenderer.invoke('lights:list-devices'),
   lightsListLiveStates: (): Promise<LightState[]> => ipcRenderer.invoke('lights:list-live-states'),
+  /** Looks for lights whose address changed. Resolves with how many it found. */
+  lightsFindMoved: (): Promise<number> => ipcRenderer.invoke('lights:find-moved'),
   lightsAddWled: (ip: string, name?: string): Promise<{ ok: boolean; error?: string; device?: LightDeviceConfig }> =>
     ipcRenderer.invoke('lights:add-wled', ip, name),
   // 2026-10-16 — real local-network discovery, not just manual IP entry.
   lightsDiscoverWled: (): Promise<WledDiscoveryResult[]> => ipcRenderer.invoke('lights:discover-wled'),
-  onLightsDiscoverWledProgress: (cb: (p: { scanned: number; total: number }) => void) => {
-    ipcRenderer.on('lights:discover-wled-progress', (_e, p) => cb(p));
-  },
+  onLightsDiscoverWledProgress: (cb: (p: { scanned: number; total: number }) => void): (() => void) => listen('lights:discover-wled-progress', cb),
   lightsAddElgato: (ip: string, name?: string): Promise<{ ok: boolean; error?: string; device?: LightDeviceConfig }> =>
     ipcRenderer.invoke('lights:add-elgato', ip, name),
   lightsDiscoverElgato: (): Promise<ElgatoDiscoveryResult[]> => ipcRenderer.invoke('lights:discover-elgato'),
-  onLightsDiscoverElgatoProgress: (cb: (p: { scanned: number; total: number }) => void) => {
-    ipcRenderer.on('lights:discover-elgato-progress', (_e, p) => cb(p));
-  },
+  onLightsDiscoverElgatoProgress: (cb: (p: { scanned: number; total: number }) => void): (() => void) => listen('lights:discover-elgato-progress', cb),
   lightsDiscoverGovee: (): Promise<GoveeDiscoveryOutcome> => ipcRenderer.invoke('lights:discover-govee'),
   lightsAddGovee: (ip: string, name?: string, sku?: string): Promise<{ ok: boolean; error?: string; device?: LightDeviceConfig }> =>
     ipcRenderer.invoke('lights:add-govee', ip, name, sku),
@@ -228,6 +231,7 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   lightsFireReaction: (id: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('lights:fire-reaction', id),
   lightsStopReaction: (id: string): Promise<void> => ipcRenderer.invoke('lights:stop-reaction', id),
   lightsListRunningReactions: (): Promise<string[]> => ipcRenderer.invoke('lights:list-running-reactions'),
+  onLightsRunningReactions: (cb: (ids: string[]) => void): (() => void) => listen('lights:running-reactions-update', cb),
 
   // Voice Commands settings page (2026-10-23) — see electron/voiceCommands.ts
   // + electron/voice-window.ts. Device enumeration itself happens in THIS
@@ -251,10 +255,7 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
     isModelReady: (): Promise<boolean> => ipcRenderer.invoke('voice:is-model-ready'),
     downloadModel: (): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('voice:download-model'),
-    onDownloadProgress: (cb: (pct: number) => void) => {
-      ipcRenderer.removeAllListeners('voice:download-progress');
-      ipcRenderer.on('voice:download-progress', (_e, pct: number) => cb(pct));
-    },
+    onDownloadProgress: (cb: (pct: number) => void): (() => void) => listen('voice:download-progress', cb),
     // Live Captions' own whisper.cpp model (2026-11-06) — separate download/
     // readiness/progress trio from Vosk's above, since it's a genuinely
     // different engine/model format. See electron/whisperModels.ts.
@@ -262,10 +263,7 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
     isWhisperModelReady: (key: 'base' | 'small'): Promise<boolean> => ipcRenderer.invoke('voice:is-whisper-model-ready', key),
     downloadWhisperModel: (key: 'base' | 'small'): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('voice:download-whisper-model', key),
-    onDownloadWhisperProgress: (cb: (pct: number) => void) => {
-      ipcRenderer.removeAllListeners('voice:download-whisper-progress');
-      ipcRenderer.on('voice:download-whisper-progress', (_e, pct: number) => cb(pct));
-    },
+    onDownloadWhisperProgress: (cb: (pct: number) => void): (() => void) => listen('voice:download-whisper-progress', cb),
     getHeardLog: (): Promise<{ text: string; confidence: number; matchedPhrase: string | null; at: number }[]> =>
       ipcRenderer.invoke('voice:get-heard-log'),
     getLivePartial: (): Promise<string> => ipcRenderer.invoke('voice:get-live-partial'),
@@ -383,23 +381,29 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
     let eventListener: ((e: unknown, evt: EventFeedItem) => void) | null = null;
     return {
       getRecent: (): Promise<{ chat: ChatFeedMessage[]; events: EventFeedItem[] }> => ipcRenderer.invoke('chat-feed:get-recent'),
-      onMessage: (cb: (msg: ChatFeedMessage) => void) => {
+      onMessage: (cb: (msg: ChatFeedMessage) => void): (() => void) => {
         if (messageListener) ipcRenderer.removeListener('chat-feed:message', messageListener as any);
-        messageListener = (_e, msg: ChatFeedMessage) => cb(msg);
-        ipcRenderer.on('chat-feed:message', messageListener as any);
+        const mine = (_e: unknown, msg: ChatFeedMessage) => cb(msg);
+        messageListener = mine;
+        ipcRenderer.on('chat-feed:message', mine as any);
+        return () => { ipcRenderer.removeListener('chat-feed:message', mine as any); };
       },
       // onMessageDeleted (2026-11-12) — Kick's Centrifugo MessageDeletedEvent
       // (main.ts's own handleWsMessage), relayed the same "newest
       // registration wins" way as onMessage above.
-      onMessageDeleted: (cb: (id: string) => void) => {
+      onMessageDeleted: (cb: (id: string) => void): (() => void) => {
         if (deletedListener) ipcRenderer.removeListener('chat-feed:message-deleted', deletedListener as any);
-        deletedListener = (_e, id: string) => cb(id);
-        ipcRenderer.on('chat-feed:message-deleted', deletedListener as any);
+        const mine = (_e: unknown, id: string) => cb(id);
+        deletedListener = mine;
+        ipcRenderer.on('chat-feed:message-deleted', mine as any);
+        return () => { ipcRenderer.removeListener('chat-feed:message-deleted', mine as any); };
       },
-      onEvent: (cb: (evt: EventFeedItem) => void) => {
+      onEvent: (cb: (evt: EventFeedItem) => void): (() => void) => {
         if (eventListener) ipcRenderer.removeListener('chat-feed:event', eventListener as any);
-        eventListener = (_e, evt: EventFeedItem) => cb(evt);
-        ipcRenderer.on('chat-feed:event', eventListener as any);
+        const mine = (_e: unknown, evt: EventFeedItem) => cb(evt);
+        eventListener = mine;
+        ipcRenderer.on('chat-feed:event', mine as any);
+        return () => { ipcRenderer.removeListener('chat-feed:event', mine as any); };
       },
       getViewerInfo: (usernames: string[], platform: 'kick' | 'twitch'): Promise<Record<string, ViewerInfo>> =>
         ipcRenderer.invoke('chat-feed:get-viewer-info', usernames, platform),
@@ -484,9 +488,6 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
     getStatus: (): Promise<UpdaterStatus> => ipcRenderer.invoke('updater:get-status'),
     check: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('updater:check'),
     install: (): Promise<void> => ipcRenderer.invoke('updater:install'),
-    onStatus: (cb: (status: UpdaterStatus) => void) => {
-      ipcRenderer.removeAllListeners('updater:status-update');
-      ipcRenderer.on('updater:status-update', (_e, status: UpdaterStatus) => cb(status));
-    },
+    onStatus: (cb: (status: UpdaterStatus) => void): (() => void) => listen('updater:status-update', cb),
   },
 });

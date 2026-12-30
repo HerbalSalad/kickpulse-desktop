@@ -16,7 +16,9 @@ import {
   MessageSquare, Clock, Footprints, Sparkles, Hash, Shield,
   Plus, Trash2, Pencil, Play, Search,
 } from 'lucide-react';
-import { Page, Section, Row, TextInput, NumberInput, Select, Toggle, Button, IconButton, EmptyState, COLORS, Tabs } from '../components/ui';
+import { Page, Loading, Section, Row, TextInput, NumberInput, Select, Toggle, Button, IconButton, EmptyState, COLORS, Tabs } from '../components/ui';
+import { attempt, errorText } from '../lib/attempt';
+import { commandTogglePayload } from '../lib/commandToggle';
 import CommandModal, { CommandDraft, CommandType, PERM_CONFIG, PERM_ORDER, newCommandDraft, draftFromRow, draftToPayload } from '../components/CommandModal';
 
 type MainTab = 'variable' | 'timed' | 'walkon' | 'keyword' | 'counters' | 'spam';
@@ -44,16 +46,19 @@ export default function ChatBotPage() {
   const [ignoreBots, setIgnoreBots] = useState(true);
   const [botUsernames, setBotUsernames] = useState('');
   const [ignoreBotsSaving, setIgnoreBotsSaving] = useState(false);
+  // Until the real settings arrive, saving would wipe the ignore list.
+  const [ignoreBotsLoaded, setIgnoreBotsLoaded] = useState(false);
   useEffect(() => {
     window.kickpulseDesktop.chatBot.getSettings().then((d: any) => {
       setIgnoreBots(d?.ignore_bots !== false);
       setBotUsernames(d?.bot_usernames || '');
-    }).catch(() => {});
+      setIgnoreBotsLoaded(true);
+    }).catch((err) => setError(`Couldn't load the bot settings: ${errorText(err)}`));
   }, []);
   const saveIgnoreBots = async () => {
     setIgnoreBotsSaving(true);
-    try { await window.kickpulseDesktop.chatBot.saveSettings({ ignore_bots: ignoreBots, bot_usernames: botUsernames }); }
-    finally { setIgnoreBotsSaving(false); }
+    await attempt('Saving', () => window.kickpulseDesktop.chatBot.saveSettings({ ignore_bots: ignoreBots, bot_usernames: botUsernames }));
+    setIgnoreBotsSaving(false);
   };
   // Rich Actions on a Command/Keyword (2026-10-21) are Premium-only — same
   // status.me?.userId/isPremium read PulseEnginePage.tsx already does from
@@ -78,7 +83,7 @@ export default function ChatBotPage() {
       setCounters((Array.isArray(ctrs) ? ctrs : []).map((c: any) => c.name));
       setError(null);
     } catch (e: any) {
-      setError(e?.message || 'Failed to load — Premium may be required');
+      setError(errorText(e, 'Failed to load — Premium may be required'));
     } finally {
       setLoading(false);
     }
@@ -107,8 +112,8 @@ export default function ChatBotPage() {
   }, [commands, tab, search, sortMode]);
 
   const newItem = () => setEditing(newCommandDraft(tab === 'counters' || tab === 'spam' ? 'variable' : (tab as CommandType)));
-  const editItem = (row: any) => setEditing(draftFromRow(row));
-  const closeEditor = () => setEditing(null);
+  const editItem = (row: any) => { setError(null); setEditing(draftFromRow(row)); };
+  const closeEditor = () => { setError(null); setEditing(null); };
 
   const save = async () => {
     if (!editing) return;
@@ -121,7 +126,7 @@ export default function ChatBotPage() {
       closeEditor();
       await load();
     } catch (e: any) {
-      setError(e?.message || 'Failed to save');
+      setError(errorText(e, 'Failed to save'));
     } finally {
       setSaving(false);
     }
@@ -129,31 +134,31 @@ export default function ChatBotPage() {
 
   const remove = async (id: string) => {
     if (!window.confirm('Delete this?')) return;
-    await window.kickpulseDesktop.chatBot.deleteCommand(id);
+    await attempt('Deleting', () => window.kickpulseDesktop.chatBot.deleteCommand(id));
     await load();
   };
 
   const toggleEnabled = async (row: any) => {
     setCommands((prev) => prev.map((c) => (c.id === row.id ? { ...c, enabled: !row.enabled } : c)));
-    try { await window.kickpulseDesktop.chatBot.updateCommand(row.id, { enabled: !row.enabled }); }
-    catch { await load(); }
+    const ok = await attempt('Switching it', () => window.kickpulseDesktop.chatBot.updateCommand(row.id, commandTogglePayload(row, !row.enabled)));
+    if (!ok) await load();
   };
 
   const play = async (row: any) => {
     try {
       await window.kickpulseDesktop.chatBot.testSendCommand({ message: row.message, platform: row.platform, sendAsUser: row.send_as_user, targetUsername: row.target_username || null });
     } catch (e: any) {
-      setError(e?.message || 'Test send failed');
+      setError(errorText(e, 'Test send failed'));
     }
   };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   return (
     <Page title="Chat Bot" icon={<MessageSquare size={22} color={COLORS.accent} />} subtitle="Commands, timed messages, walk-ons, keywords, counters, and the spam filter.">
       <Tabs value={tab} onChange={(v) => setTab(v as MainTab)} options={TAB_DEFS.map((t) => ({ value: t.id, label: t.label, icon: <t.icon size={14} /> }))} />
 
-      {error && <Section style={{ borderColor: 'rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.06)' }}><span style={{ color: '#fca5a5', fontSize: 13 }}>{error}</span></Section>}
+      {error && !editing && <Section style={{ borderColor: 'rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.06)' }}><span style={{ color: '#fca5a5', fontSize: 13 }}>{error}</span></Section>}
 
       {tab === 'counters' ? (
         <CountersTab counters={commands} onReload={load} />
@@ -171,7 +176,7 @@ export default function ChatBotPage() {
               {ignoreBots && (
                 <div style={{ marginTop: 8 }}>
                   <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: COLORS.textDim, marginBottom: 6 }}>
-                    Also ignore these usernames (comma or newline separated)
+                    Also ignore these usernames (separate them with commas or new lines)
                   </label>
                   <textarea value={botUsernames} onChange={(e) => setBotUsernames(e.target.value)} rows={2}
                     placeholder="mybotname, anothermod_bot"
@@ -181,7 +186,7 @@ export default function ChatBotPage() {
                   </p>
                 </div>
               )}
-              <Button variant="primary" onClick={saveIgnoreBots} disabled={ignoreBotsSaving} style={{ marginTop: 10 }}>
+              <Button variant="primary" onClick={saveIgnoreBots} disabled={ignoreBotsSaving || !ignoreBotsLoaded} style={{ marginTop: 10 }}>
                 {ignoreBotsSaving ? 'Saving…' : 'Save'}
               </Button>
             </div>
@@ -228,7 +233,7 @@ export default function ChatBotPage() {
       )}
 
       {editing && (
-        <CommandModal draft={editing} onChange={setEditing} onSave={save} onCancel={closeEditor} saving={saving} counters={counters} isPremium={isPremium} userId={userId} />
+        <CommandModal draft={editing} onChange={setEditing} onSave={save} onCancel={closeEditor} saving={saving} error={error} counters={counters} isPremium={isPremium} userId={userId} />
       )}
     </Page>
   );
@@ -241,29 +246,28 @@ function CountersTab({ onReload }: { counters: any[]; onReload: () => void }) {
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
-    const list = await window.kickpulseDesktop.chatBot.listCounters();
-    setRows(list);
+    await attempt('Loading counters', async () => setRows(await window.kickpulseDesktop.chatBot.listCounters()));
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
 
   const create = async () => {
     if (!newName.trim()) return;
-    await window.kickpulseDesktop.chatBot.createCounter(newName.trim());
+    if (!(await attempt('Creating the counter', () => window.kickpulseDesktop.chatBot.createCounter(newName.trim())))) return;
     setNewName('');
     await load();
     onReload();
   };
-  const adjust = async (name: string, delta: number) => { await window.kickpulseDesktop.chatBot.adjustCounter(name, { delta }); await load(); };
-  const reset = async (name: string) => { await window.kickpulseDesktop.chatBot.adjustCounter(name, { value: 0 }); await load(); };
+  const adjust = async (name: string, delta: number) => { if (await attempt('Changing the counter', () => window.kickpulseDesktop.chatBot.adjustCounter(name, { delta }))) await load(); };
+  const reset = async (name: string) => { if (await attempt('Resetting the counter', () => window.kickpulseDesktop.chatBot.adjustCounter(name, { value: 0 }))) await load(); };
   const remove = async (name: string) => {
     if (!window.confirm('Delete this counter?')) return;
-    await window.kickpulseDesktop.chatBot.deleteCounter(name);
+    if (!(await attempt('Deleting the counter', () => window.kickpulseDesktop.chatBot.deleteCounter(name)))) return;
     await load();
     onReload();
   };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
 
   return (
     <Section title="Counters">
@@ -317,6 +321,7 @@ function SpamFilterTab() {
   const [config, setConfig] = useState<typeof DEFAULT_SPAM>(DEFAULT_SPAM);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [newWord, setNewWord] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newPromoPhrase, setNewPromoPhrase] = useState('');
@@ -325,13 +330,12 @@ function SpamFilterTab() {
     window.kickpulseDesktop.chatBot.getSpamFilter().then((res) => {
       setEnabled(!!res?.enabled);
       setConfig({ ...DEFAULT_SPAM, ...(res?.config || {}) });
-      setLoading(false);
-    });
+    }).catch((e) => setLoadError(errorText(e, 'Failed to load'))).finally(() => setLoading(false));
   }, []);
 
   const save = async () => {
     setSaving(true);
-    await window.kickpulseDesktop.chatBot.saveSpamFilter(enabled, config as any);
+    await attempt('Saving the spam filter', () => window.kickpulseDesktop.chatBot.saveSpamFilter(enabled, config as any));
     setSaving(false);
   };
 
@@ -358,7 +362,9 @@ function SpamFilterTab() {
   };
   const removePromoPhrase = (w: string) => setConfig({ ...config, botPromoPhrases: config.botPromoPhrases.filter((x) => x !== w) });
 
-  if (loading) return null;
+  if (loading) return <Loading />;
+  // Never show the form with defaults here: saving it would wipe the real settings.
+  if (loadError) return <EmptyState title="Couldn't load your spam filter" body={`${loadError}. Open this tab again to retry.`} />;
 
   return (
     <>

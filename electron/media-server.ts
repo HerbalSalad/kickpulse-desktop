@@ -16,6 +16,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import type { LocalMediaItem, MediaServerInfo } from './types';
 
 const PORT = 47832;
@@ -36,10 +37,27 @@ const MIME_TYPES: Record<string, string> = {
 
 let server: http.Server | null = null;
 
-export function startMediaServer(getLibrary: () => LocalMediaItem[]): Promise<MediaServerInfo> {
+/** Resolves a Range header against a file's size. null = no usable range, so
+ *  send the whole file; 'unsatisfiable' = 416. */
+export function parseRange(header: string | undefined, size: number): { start: number; end: number } | 'unsatisfiable' | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) { // "the last N bytes"
+    const length = parseInt(m[2], 10);
+    if (!length || !size) return 'unsatisfiable';
+    return { start: Math.max(0, size - length), end: size - 1 };
+  }
+  const start = parseInt(m[1], 10);
+  const end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1;
+  if (start >= size) return 'unsatisfiable';
+  return start > end ? null : { start, end };
+}
+
+// `port` is only ever overridden by tests — see this file's header.
+export function startMediaServer(getLibrary: () => LocalMediaItem[], port = PORT): Promise<MediaServerInfo> {
   return new Promise((resolve, reject) => {
     if (server) {
-      resolve({ port: PORT, baseUrl: `http://127.0.0.1:${PORT}` });
+      resolve({ port, baseUrl: `http://127.0.0.1:${port}` });
       return;
     }
 
@@ -51,8 +69,7 @@ export function startMediaServer(getLibrary: () => LocalMediaItem[]): Promise<Me
       // fetch()/canvas, and costs nothing to allow for local-only content.
       res.setHeader('Access-Control-Allow-Origin', '*');
 
-      const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
-      const match = url.pathname.match(/^\/media\/([^/]+)/);
+      const match = (req.url || '/').match(/^\/media\/([^/?#]+)/);
       if (!match) {
         res.writeHead(404).end('Not found');
         return;
@@ -65,7 +82,7 @@ export function startMediaServer(getLibrary: () => LocalMediaItem[]): Promise<Me
       }
 
       fs.stat(item.filePath, (err, stat) => {
-        if (err) {
+        if (err || !stat.isFile()) {
           res.writeHead(404).end('File missing on disk');
           return;
         }
@@ -78,25 +95,25 @@ export function startMediaServer(getLibrary: () => LocalMediaItem[]): Promise<Me
         // commonly seek video via Range requests, and a response that
         // doesn't support them can make a large local video fail to play
         // or scrub correctly.
-        if (range) {
-          const m = /bytes=(\d*)-(\d*)/.exec(range);
-          const start = m && m[1] ? parseInt(m[1], 10) : 0;
-          const end = m && m[2] ? parseInt(m[2], 10) : stat.size - 1;
-          res.writeHead(206, {
-            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-            'Accept-Ranges': 'bytes',
-            'Content-Length': end - start + 1,
-            'Content-Type': contentType,
-          });
-          fs.createReadStream(item.filePath, { start, end }).pipe(res);
-        } else {
-          res.writeHead(200, {
-            'Content-Length': stat.size,
-            'Content-Type': contentType,
-            'Accept-Ranges': 'bytes',
-          });
-          fs.createReadStream(item.filePath).pipe(res);
+        const part = parseRange(range, stat.size);
+        if (part === 'unsatisfiable') {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }).end();
+          return;
         }
+        res.writeHead(part ? 206 : 200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': part ? part.end - part.start + 1 : stat.size,
+          'Content-Type': contentType,
+          ...(part ? { 'Content-Range': `bytes ${part.start}-${part.end}/${stat.size}` } : {}),
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        // pipeline (not .pipe) — an unhandled read error (file deleted or
+        // its drive unplugged mid-play) would take the whole app down, and a
+        // viewer that disconnects early would leak the open file.
+        pipeline(fs.createReadStream(item.filePath, part ?? {}), res, () => {});
       });
     });
 
@@ -105,15 +122,11 @@ export function startMediaServer(getLibrary: () => LocalMediaItem[]): Promise<Me
       reject(err);
     });
 
-    srv.listen(PORT, '127.0.0.1', () => {
+    srv.listen(port, '127.0.0.1', () => {
       server = srv;
-      resolve({ port: PORT, baseUrl: `http://127.0.0.1:${PORT}` });
+      resolve({ port, baseUrl: `http://127.0.0.1:${port}` });
     });
   });
-}
-
-export function mediaUrlFor(id: string): string {
-  return `http://127.0.0.1:${PORT}/media/${id}`;
 }
 
 export function stopMediaServer(): void {

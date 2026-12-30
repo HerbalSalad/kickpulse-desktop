@@ -12,30 +12,11 @@
 // implementation can also back a second, independent connection to Obzidian
 // (kickpulse-streamer-qt, our own OBS/Meld competitor — see
 // obzidian-client.ts), which deliberately speaks the same real obs-websocket
-// v5 wire protocol. This file is now just a thin, named 'obs' instance —
-// every export below keeps its original name/signature, so nothing calling
-// into this module (main.ts) needed to change.
+// v5 wire protocol. This file is
+// just the 'OBS' instance of it.
 import { createObsProtocolClient } from './obsProtocolClient';
 
-const client = createObsProtocolClient('OBS');
-
-export const onObsStatusChange = client.onStatusChange;
-export const getObsStatus = client.getStatus;
-export const connectObs = client.connect;
-export const disconnectObs = client.disconnect;
-export const switchScene = client.switchScene;
-export const getSceneItems = client.getSceneItems;
-export const setSceneItemEnabled = client.setSceneItemEnabled;
-export const toggleSourceVisible = client.toggleSourceVisible;
-export const getSourceFilters = client.getSourceFilters;
-export const toggleSourceFilterEnabled = client.toggleSourceFilterEnabled;
-export const startStream = client.startStream;
-export const stopStream = client.stopStream;
-export const startRecord = client.startRecord;
-export const stopRecord = client.stopRecord;
-export const startReplayBuffer = client.startReplayBuffer;
-export const stopReplayBuffer = client.stopReplayBuffer;
-export const saveReplayBuffer = client.saveReplayBuffer;
+export const client = createObsProtocolClient('OBS');
 
 // Aitum Vertical's own Backtrack buffer (2026-10-27, direct request: "can we
 // get aitum vertical working with OBS clipping"). Aitum Vertical is an OBS
@@ -54,7 +35,4 @@ export const saveReplayBuffer = client.saveReplayBuffer;
 // Throws (same as every other client.* call above) if Aitum Vertical isn't
 // installed/loaded in the connected OBS — CallVendorRequest rejects when no
 // vendor with that name has registered. OBS-only — Obzidian has no such
-// plugin concept, so obzidian-client.ts doesn't export these.
-export const startAitumBacktrack = client.startAitumBacktrack;
-export const stopAitumBacktrack = client.stopAitumBacktrack;
-export const saveAitumBacktrack = client.saveAitumBacktrack;
+// plugin concept, so nothing calls client.*AitumBacktrack on that connection.

@@ -20,7 +20,21 @@
         background-clip: padding-box;
       }
       ::-webkit-scrollbar-thumb:hover { background: rgba(124, 58, 237, 0.6); background-clip: padding-box; }
-      * { scrollbar-width: thin; scrollbar-color: rgba(124, 58, 237, 0.35) transparent; }
+      /* Don't also set scrollbar-width/scrollbar-color: Chromium then ignores
+         everything above and draws its own thicker bar with arrows. */
+
+      /* Browsers give form controls their own font unless told otherwise. */
+      button, input, select, textarea { font-family: inherit; box-sizing: border-box; }
+      /* What inline styles can't do: hover and keyboard focus. */
+      button { transition: filter 0.12s, background-color 0.12s; }
+      button:not(:disabled):hover { filter: brightness(1.18); }
+      @keyframes late { from { opacity: 0; } to { opacity: 1; } }
+      .late { animation: late 0.2s 0.4s both; }
+      .nav-item { background: transparent; }
+      .nav-item:hover { background: rgba(255, 255, 255, 0.04); }
+      .nav-item[aria-current="page"] { background: rgba(124, 58, 237, 0.16); }
+      button:focus-visible, a:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+      input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: #7c3aed !important; }
     </style>
   </head>
   <body style="margin: 0; background: #0b0b10; color: #fff; font-family: system-ui, -apple-system, sans-serif;">

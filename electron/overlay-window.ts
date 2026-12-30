@@ -112,12 +112,13 @@ export function moveOverlayToDisplay(preferredId: number | null): DisplayOption 
  *  the overlay window positioned over a display that no longer exists
  *  (which would make it simply never show up again until the app restarts). */
 export function watchDisplayChanges(getPreferredId: () => number | null, onResolved: (d: DisplayOption) => void): void {
-  const handler = () => {
-    const all = screen.getAllDisplays();
-    if (currentDisplayId != null && all.some((d) => d.id === currentDisplayId)) return; // still connected, nothing to do
-    onResolved(moveOverlayToDisplay(getPreferredId()));
-  };
+  // Always re-applied, even when the display itself is still there: its
+  // resolution, scaling or position may have changed, and the overlay has to
+  // match it. A chosen monitor that's plugged back in also gets it back.
+  const handler = () => onResolved(moveOverlayToDisplay(getPreferredId()));
   screen.on('display-removed', handler);
+  screen.on('display-added', handler);
+  screen.on('display-metrics-changed', handler);
 }
 
 /** Flashes a big, unmissable banner on the real overlay window for a few
@@ -187,7 +188,7 @@ export function createOverlayWindow(preferredDisplayId: number | null = null): B
   // — this app has no devtools window open by default, so without this any
   // client-side error (a bad preload bridge, a failed video load) is
   // completely invisible while debugging.
-  win.webContents.on('console-message', (_e, _level, message) => {
+  win.webContents.on('console-message', ({ message }) => {
     console.log('[overlay console]', message);
   });
 

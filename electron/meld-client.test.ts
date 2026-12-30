@@ -108,4 +108,22 @@ describe('meld-client auto-reconnect', () => {
 
     expect(mocks.sockets).toHaveLength(1); // never having connected, there's nothing to silently retry
   }, 10_000);
+
+  it('keeps trying on launch until Meld is opened, without showing an error', async () => {
+    mocks.openShouldFail = true;
+    meldClient.connectMeldInBackground('ws://127.0.0.1:13376');
+    await sleep(300);
+    expect(meldClient.getMeldStatus()).toMatchObject({ connected: false, retrying: true });
+    expect(meldClient.getMeldStatus().error).toBeUndefined();
+    mocks.openShouldFail = false;
+    await sleep(3200);
+    expect(meldClient.getMeldStatus()).toMatchObject({ connected: true, retrying: false });
+  }, 10_000);
+
+  it('ignores the old connection closing after a new one is up', async () => {
+    await meldClient.connectMeld('ws://127.0.0.1:13376');
+    await meldClient.connectMeld('ws://127.0.0.1:13377');
+    mocks.sockets[0].onclose?.();
+    expect(meldClient.getMeldStatus().connected).toBe(true);
+  });
 });

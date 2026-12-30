@@ -15,8 +15,9 @@
 // could differ cosmetically.
 import { useEffect, useState } from 'react';
 import { Bell, Plus, X, Send } from 'lucide-react';
-import { Page, Section, Row, TextInput, NumberInput, Select, Toggle, Button, COLORS } from '../components/ui';
+import { Page, Loading, Section, Row, TextInput, NumberInput, Select, Toggle, Button, EmptyState, COLORS } from '../components/ui';
 import { supabase } from '../lib/supabase';
+import { attempt, errorText } from '../lib/attempt';
 
 type AlertKind =
   | 'kickFollow' | 'kickSub' | 'kickGift' | 'kickKicks' | 'kickHost' | 'kickReward' | 'kickBan'
@@ -90,16 +91,19 @@ export default function ChatAlertsPage() {
   const [activeKind, setActiveKind] = useState<AlertKind>('kickFollow');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [voices, setVoices] = useState<any[]>([]);
 
   useEffect(() => {
     (async () => {
+      try {
       const status = await window.kickpulseDesktop.getStatus();
       const uid = status.me?.userId;
       setUserId(uid ?? null);
       setBroadcasterId(status.me?.kickBroadcasterId ?? null);
       if (uid) {
-        const { data } = await supabase.from('chat_alert_configs').select('id, config').eq('user_id', uid).maybeSingle();
+        const { data, error } = await supabase.from('chat_alert_configs').select('id, config').eq('user_id', uid).maybeSingle();
+        if (error) throw error;
         if (data) {
           setRowId((data as any).id);
           setEvents((data as any).config?.events || {});
@@ -107,19 +111,29 @@ export default function ChatAlertsPage() {
         }
       }
       window.kickpulseDesktop.pulseRules.ttsVoices().then(setVoices).catch(() => {});
-      setLoading(false);
+      } catch (err) {
+        setLoadError(errorText(err, 'Failed to load'));
+      } finally {
+        setLoading(false);
+      }
     })();
   }, []);
 
   const save = async () => {
     setSaving(true);
     const config = { events, pointsLevelUp: levelUp };
-    if (rowId) {
-      await supabase.from('chat_alert_configs').update({ config }).eq('id', rowId);
-    } else if (userId) {
-      const { data } = await supabase.from('chat_alert_configs').insert({ user_id: userId, broadcaster_id: broadcasterId, config }).select('id').single();
-      if (data) setRowId((data as any).id);
-    }
+    await attempt('Saving', async () => {
+      if (rowId) {
+        const { error } = await supabase.from('chat_alert_configs').update({ config }).eq('id', rowId);
+        if (error) throw error;
+      } else if (userId) {
+        const { data, error } = await supabase.from('chat_alert_configs').insert({ user_id: userId, broadcaster_id: broadcasterId, config }).select('id').single();
+        if (error) throw error;
+        if (data) setRowId((data as any).id);
+      } else {
+        throw new Error('connect your account in Settings first');
+      }
+    });
     setSaving(false);
   };
 
@@ -129,10 +143,18 @@ export default function ChatAlertsPage() {
 
   const testSendAlert = async (kind: AlertKind) => {
     const p = kind.startsWith('twitch') ? 'twitch' : 'kick';
-    await window.kickpulseDesktop.chatAlerts.testSend({ eventType: kind, platform: p, isResub: false, payload: { amount: 1, viewers: 42, reward: 'Test Reward' } }).catch(() => {});
+    await attempt('The test message', () => window.kickpulseDesktop.chatAlerts.testSend({ eventType: kind, platform: p, isResub: false, payload: { amount: 1, viewers: 42, reward: 'Test Reward' } }));
   };
 
-  if (loading) return null;
+  if (loading) return <Loading />;
+  // Never show the form empty here: saving it would wipe the real messages.
+  if (loadError) {
+    return (
+      <Page title="Chat Alerts" icon={<Bell size={22} color={COLORS.accent} />}>
+        <EmptyState title="Couldn't load your chat alerts" body={`${loadError}. Open this page again to retry.`} />
+      </Page>
+    );
+  }
 
   const kinds = KINDS_BY_PLATFORM[platform] || [];
   const cfg = events[activeKind] || {};
@@ -140,7 +162,7 @@ export default function ChatAlertsPage() {
   const isAmountKind = AMOUNT_KINDS.includes(activeKind);
 
   return (
-    <Page title="Chat Alerts" icon={<Bell size={22} color={COLORS.accent} />} subtitle="What the bot says in chat for each alert — random variants, Level Up messages.">
+    <Page title="Chat Alerts" icon={<Bell size={22} color={COLORS.accent} />} subtitle="What the bot says in chat for each event and level-up. Add several versions to mix it up.">
       <div style={{ display: 'flex', gap: 6, marginBottom: 16 }}>
         {PLATFORM_TABS.map((p) => (
           <button key={p.id} onClick={() => { setPlatform(p.id); if (p.id !== 'general') setActiveKind((KINDS_BY_PLATFORM[p.id]?.[0]?.id) as AlertKind); }}
@@ -160,7 +182,7 @@ export default function ChatAlertsPage() {
             <Select value={levelUp.platform} onChange={(v) => setLevelUp({ ...levelUp, platform: v as 'kick' | 'twitch' })}
               options={[{ value: 'kick', label: 'Kick' }, { value: 'twitch', label: 'Twitch' }]} />
           </Row>
-          <Button onClick={() => window.kickpulseDesktop.chatAlerts.testSendLevelUp().catch(() => {})}><Send size={13} />Send Test</Button>
+          <Button onClick={() => attempt('The test message', () => window.kickpulseDesktop.chatAlerts.testSendLevelUp())}><Send size={13} />Send Test</Button>
         </Section>
       ) : (
         <>

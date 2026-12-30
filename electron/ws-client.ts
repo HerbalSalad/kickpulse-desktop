@@ -17,7 +17,7 @@
 //     this file has no business logic of its own beyond "forward the
 //     message," so adding a new reaction never needs a change here.
 
-import WebSocket from 'ws';
+import { openPersistentSocket } from './persistent-socket';
 
 const WS_BASE = process.env.KICKPULSE_WS_BASE || 'wss://www.kickpulsebot.com/ws';
 
@@ -26,15 +26,10 @@ export interface WsClientHandle {
 }
 
 export function connectToKickPulse(broadcasterId: string, kickSlug: string | null, onMessage: (msg: any) => void): WsClientHandle {
-  let ws: WebSocket | null = null;
-  let timer: NodeJS.Timeout | null = null;
-  let dead = false;
-
-  const connect = () => {
-    if (dead) return;
-    ws = new WebSocket(WS_BASE);
-
-    ws.on('open', () => {
+  return openPersistentSocket({
+    url: WS_BASE,
+    label: 'ws',
+    onOpen: (ws) => {
       // kind: 'desktop' (2026-10-20, replacing the previous same-day fix's
       // 'dashboard' — direct follow-up: "we need to fix that [YouTube/
       // TikTok chat only arriving when a real OBS widget is also open]").
@@ -64,38 +59,13 @@ export function connectToKickPulse(broadcasterId: string, kickSlug: string | nul
       // no Kick account is linked — connectToKickPulse is never even called
       // in that case (see main.ts's own kickBroadcasterId guard), but this
       // keeps the subscribe message shape honest either way.
-      ws?.send(JSON.stringify({ type: 'subscribe', broadcasterId, kind: 'desktop', ...(kickSlug ? { kickSlug } : {}) }));
+      ws.send(JSON.stringify({ type: 'subscribe', broadcasterId, kind: 'desktop', ...(kickSlug ? { kickSlug } : {}) }));
       console.log('[ws] subscribed as broadcaster', broadcasterId);
-    });
-
-    ws.on('message', (data) => {
-      try {
-        const msg = JSON.parse(data.toString());
-        onMessage(msg);
-      } catch {
-        // ignore malformed frames
-      }
-    });
-
-    ws.on('close', () => {
-      ws = null;
-      if (!dead) timer = setTimeout(connect, 3000);
-    });
-
-    ws.on('error', (err) => {
-      console.error('[ws] error', err.message);
-      ws?.close();
-    });
-  };
-
-  connect();
-
-  return {
-    close: () => {
-      dead = true;
-      if (timer) clearTimeout(timer);
-      ws?.close();
-      ws = null;
     },
-  };
+    onMessage: (data) => {
+      let msg: any;
+      try { msg = JSON.parse(data); } catch { return; } // ignore malformed frames
+      try { onMessage(msg); } catch (err) { console.error('[ws] failed to handle message', msg?.event || msg?.type, err); }
+    },
+  });
 }

@@ -21,6 +21,8 @@ const DEFAULTS: DesktopConfig = {
   // since its Remote Control server speaks the same real protocol.
   obzidianUrl: 'ws://127.0.0.1:4455',
   obzidianPassword: '',
+  broadcastAutoConnect: { obs: true, obzidian: false, meld: true },
+  testHotkeysEnabled: false,
   overlayDisplayId: null,
   minimizeToTrayOnClose: true,
   trayHintShown: false,
@@ -69,34 +71,90 @@ function decryptSecret(value: string | null): string | null {
   }
 }
 
-export function loadConfig(): DesktopConfig {
-  let raw: Partial<DesktopConfig> = {};
+const SECRET_FIELDS = ['apiKey', 'obsPassword', 'obzidianPassword'] as const;
+
+// The decrypted config, kept in memory: voice recognition alone asks for it
+// several times a second, and this process is the only writer.
+let cached: DesktopConfig | null = null;
+// Secrets the OS couldn't decrypt just now, still encrypted — written back
+// untouched on save rather than being replaced by "nothing".
+let lockedSecrets: Partial<Record<(typeof SECRET_FIELDS)[number], string>> = {};
+
+const backupPath = () => `${configPath()}.bak`;
+
+function parseConfigFile(file: string): Partial<DesktopConfig> {
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not a settings object');
+  return raw;
+}
+
+function readRawConfig(): Partial<DesktopConfig> {
   try {
-    raw = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
-  } catch {
-    raw = {};
+    return parseConfigFile(configPath());
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return {}; // first run
+    console.error('[store] config.json is damaged, using the backup —', err?.message || err);
   }
-  const merged: DesktopConfig = { ...DEFAULTS, ...raw };
+  // Keep the damaged file for a look, since the next save replaces it.
+  try { fs.copyFileSync(configPath(), `${configPath()}.damaged`); } catch { /* best effort */ }
+  try { return parseConfigFile(backupPath()); } catch { return {}; }
+}
+
+export function loadConfig(): DesktopConfig {
+  if (cached) return structuredClone(cached);
+  const merged: DesktopConfig = { ...DEFAULTS, ...readRawConfig() };
+  lockedSecrets = {};
   // Decrypted in-memory shape — every existing caller already does
   // `loadConfig().apiKey` etc. expecting the real usable value, so this
   // stays the one place that knows about ENC_PREFIX at all.
-  merged.apiKey = decryptSecret(merged.apiKey);
-  merged.obsPassword = decryptSecret(merged.obsPassword) ?? '';
-  merged.obzidianPassword = decryptSecret(merged.obzidianPassword) ?? '';
+  for (const field of SECRET_FIELDS) {
+    const stored = merged[field];
+    const value = decryptSecret(stored);
+    if (value === null && stored) lockedSecrets[field] = stored;
+    (merged as any)[field] = value ?? (field === 'apiKey' ? null : '');
+  }
+  // Something couldn't be decrypted — try again next time rather than
+  // remembering it as missing.
+  if (Object.keys(lockedSecrets).length === 0) cached = structuredClone(merged);
   return merged;
 }
 
 export function saveConfig(partial: Partial<DesktopConfig>): DesktopConfig {
   const next = { ...loadConfig(), ...partial };
-  const onDisk = {
-    ...next,
-    apiKey: encryptSecret(next.apiKey),
-    obsPassword: encryptSecret(next.obsPassword) ?? '',
-    obzidianPassword: encryptSecret(next.obzidianPassword) ?? '',
-  };
+  const onDisk: any = { ...next };
+  for (const field of SECRET_FIELDS) {
+    if (field in partial) delete lockedSecrets[field]; // replaced on purpose
+    onDisk[field] = lockedSecrets[field] ?? encryptSecret(next[field]) ?? (field === 'apiKey' ? null : '');
+  }
   fs.mkdirSync(path.dirname(configPath()), { recursive: true });
-  fs.writeFileSync(configPath(), JSON.stringify(onDisk, null, 2), 'utf8');
+  const json = JSON.stringify(onDisk, null, 2);
+  writeFileAtomic(configPath(), json);
+  // Same contents, not the previous version — a backup that still held the
+  // API key after logging out would be wrong.
+  try { writeFileAtomic(backupPath(), json); } catch (err: any) { console.error('[store] backup failed —', err?.message || err); }
+  cached = Object.keys(lockedSecrets).length ? null : structuredClone(next);
   return next;
+}
+
+// Writes beside the real file, then swaps it in — a crash or power cut
+// part-way through leaves the old settings intact instead of half a file.
+function writeFileAtomic(file: string, contents: string): void {
+  const tmp = `${file}.tmp`;
+  const fd = fs.openSync(tmp, 'w');
+  try {
+    fs.writeFileSync(fd, contents, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmp, file);
+  } catch {
+    // Windows refuses the swap while antivirus/backup software has the file
+    // open. Saving the plain way beats not saving.
+    fs.writeFileSync(file, contents, 'utf8');
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 export function addLocalMediaItem(filePath: string): LocalMediaItem {

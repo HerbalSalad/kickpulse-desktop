@@ -25,7 +25,7 @@
 // PulseEnginePage.tsx), Premium-gated via its `locked` prop.
 import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
-import { Section, Row, TextInput, NumberInput, Select, Toggle, Button, COLORS } from './ui';
+import { Row, TextInput, NumberInput, Select, Toggle, Button, COLORS, LinesInput } from './ui';
 import { VARIABLE_GROUPS } from '../lib/chatBotVariables';
 import PulseActionEditor, { type PulseAction, SCENES_LIGHTS_TYPES, SOUND_TTS_TYPES, ADVANCED_ACTION_TYPES } from './PulseActionEditor';
 
@@ -109,6 +109,7 @@ export function draftFromRow(row: any): CommandDraft {
     : [];
   return {
     ...base, ...row,
+    name: row.name ?? '', message: row.message ?? '',
     aliases: row.aliases ?? [], keyword_phrases: row.keyword_phrases ?? [],
     rotation_messages: rotation,
     timer_minutes: row.timer_minutes != null ? String(row.timer_minutes) : '',
@@ -136,6 +137,8 @@ export function draftToPayload(d: CommandDraft): Record<string, any> {
       offline_interval_minutes: d.offline_interval_minutes ? Number(d.offline_interval_minutes) : null,
       min_chat_activity: d.min_chat_activity ? Number(d.min_chat_activity) : null,
       aliases: d.aliases, condition_title: d.condition_title || null, condition_game: d.condition_game || null,
+      // Not editable for a timer here, but the server clears it when it's missing.
+      target_username: d.target_username || null,
       rotation_messages: rotationForSave.length ? rotationForSave : null, rotation_mode: d.rotation_mode,
       cooldown_seconds: 0, user_cooldown_seconds: 0, enabled: d.enabled,
     };
@@ -197,12 +200,13 @@ function VariableChips({ onInsert }: { onInsert: (token: string) => void }) {
   );
 }
 
-export default function CommandModal({ draft, onChange, onSave, onCancel, saving, counters, isPremium, userId }: {
+export default function CommandModal({ draft, onChange, onSave, onCancel, saving, error, counters, isPremium, userId }: {
   draft: CommandDraft;
   onChange: (d: CommandDraft) => void;
   onSave: () => void;
   onCancel: () => void;
   saving: boolean;
+  error?: string | null;
   counters: string[];
   isPremium: boolean;
   userId: string | null;
@@ -243,8 +247,10 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
       configured: draft.rotation_messages.length > 0 || draft.send_as_user || draft.actions.some((a) => ADVANCED_ACTION_TYPES.includes(a.type)) },
   ];
   const visibleTiles = tiles.filter((tl) => tl.visible);
-  const [activeTile, setActiveTile] = useState<string>(() =>
+  const [pickedTile, setActiveTile] = useState<string>(() =>
     (visibleTiles.find((tl) => tl.configured) ?? visibleTiles[0])?.key ?? 'advanced');
+  // Changing the type can hide the open tile; show the first one instead of nothing.
+  const activeTile = visibleTiles.some((tl) => tl.key === pickedTile) ? pickedTile : visibleTiles[0]?.key;
 
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
@@ -256,7 +262,7 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
             tucked behind a tile click. */}
         <div style={{ flexShrink: 0 }}>
           <Row label="Type">
-            <Select value={t} onChange={(v) => onChange(newCommandDraft(v as CommandType))}
+            <Select value={t} onChange={(v) => set({ type: v as CommandType })}
               options={[{ value: 'variable', label: 'Command' }, { value: 'timed', label: 'Timer' }, { value: 'walkon', label: 'Walk-on' }, { value: 'keyword', label: 'Keyword' }]} />
           </Row>
 
@@ -440,7 +446,7 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
                       <Toggle checked={showAliases} onChange={setShowAliases} label="Add alternate trigger words" />
                       {showAliases && (
                         <div style={{ marginTop: 8 }}>
-                          <TextInput multiline value={draft.aliases.join('\n')} onChange={(v) => set({ aliases: v.split('\n').map((s) => s.trim()).filter(Boolean) })} />
+                          <LinesInput value={draft.aliases} onChange={(aliases) => set({ aliases })} />
                         </div>
                       )}
                     </div>
@@ -454,7 +460,7 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
                     <Row label="Keyword phrases"
                       hint={draft.keyword_match_all ? 'Optional — ignored while "match every message" is on' : 'Required — the actual trigger, one per line'}
                       align="flex-start">
-                      <TextInput multiline value={draft.keyword_phrases.join('\n')} onChange={(v) => set({ keyword_phrases: v.split('\n').map((s) => s.trim()).filter(Boolean) })} />
+                      <LinesInput value={draft.keyword_phrases} onChange={(keyword_phrases) => set({ keyword_phrases })} />
                     </Row>
                   </>
                 )}
@@ -464,7 +470,7 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
                       <Toggle checked={showKeywordPhrases} onChange={setShowKeywordPhrases} label="Also fire on a keyword phrase" />
                       {showKeywordPhrases && (
                         <div style={{ marginTop: 8 }}>
-                          <TextInput multiline value={draft.keyword_phrases.join('\n')} onChange={(v) => set({ keyword_phrases: v.split('\n').map((s) => s.trim()).filter(Boolean) })} />
+                          <LinesInput value={draft.keyword_phrases} onChange={(keyword_phrases) => set({ keyword_phrases })} />
                         </div>
                       )}
                     </div>
@@ -528,6 +534,7 @@ export default function CommandModal({ draft, onChange, onSave, onCancel, saving
           </div>
         </div>
 
+        {error && <div style={{ color: '#fca5a5', fontSize: 13, marginTop: 12, flexShrink: 0 }}>{error}</div>}
         <div style={{ display: 'flex', gap: 10, marginTop: 14, flexShrink: 0 }}>
           <Button variant="primary" onClick={onSave} disabled={saving || !draft.name.trim() || (!draft.message.trim() && draft.actions.length === 0)}>{saving ? 'Saving…' : draft.id ? 'Save' : 'Add'}</Button>
           <Button onClick={onCancel}>Cancel</Button>

@@ -17,7 +17,6 @@
 // captions") since Vosk's grammar is fundamentally the wrong tool for open
 // vocabulary (strict mode is phrase-constrained; open mode is inaccurate).
 // This file is Voice COMMANDS only now, matching its own filename.
-import { app } from 'electron';
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { loadConfig } from './store';
@@ -190,7 +189,7 @@ function phraseMatches(text: string, confidencePct: number, hasConfidence: boole
   return true;
 }
 
-function fireMatch(p: VoicePhrase, confidencePct: number): void {
+function fireMatch(p: VoicePhrase): void {
   const last = _lastFired.get(p.id) ?? 0;
   if (Date.now() - last < FIRE_COOLDOWN_MS) return;
   _lastFired.set(p.id, Date.now());
@@ -205,7 +204,7 @@ function checkMatches(text: string, confidencePct: number, hasConfidence: boolea
   for (const p of phrases) {
     if (!finalPass && !p.triggerImmediately) continue; // partials only ever check "trigger immediately" rules
     if (!phraseMatches(text, confidencePct, hasConfidence, p)) continue;
-    fireMatch(p, confidencePct);
+    fireMatch(p);
     return p.phrase;
   }
   return null;

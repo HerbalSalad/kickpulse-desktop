@@ -5,7 +5,7 @@
 // website's own Sidebar.tsx — Overview / Create / Hardware), a left accent
 // bar on the active item instead of just a background tint, and a
 // connection-status footer so "am I actually connected right now" doesn't
-// require switching to the Home tab to check.
+// require switching to the Settings tab to check.
 import {
   LayoutDashboard, Blocks, LayoutTemplate, Sparkles, Clapperboard, Zap, Shapes,
   Video, Monitor, FolderOpen, Plug, MessageSquare, Bell, ShieldCheck, Sun, Flame, Mic, Settings, ShieldAlert, Link2, Pencil, Scissors, type LucideIcon,
@@ -72,12 +72,32 @@ export const NAV_SECTIONS: NavSection[] = [
   ] },
 ];
 
-// Flat list, same identifiers as before — kept so App.tsx's own `active`
-// state/routing logic (and anything else that iterates the old NAV_ITEMS)
-// doesn't need to change shape, just where it imports from.
 export const NAV_ITEMS: NavItem[] = NAV_SECTIONS.flatMap((s) => s.items);
 
 export default function Sidebar({ active, onSelect, connected }: { active: string; onSelect: (id: string) => void; connected?: boolean }) {
+  const navButton = (item: NavItem) => {
+    const isActive = active === item.id;
+    const Icon = item.icon;
+    return (
+      <button
+        key={item.id} className="nav-item" aria-current={isActive ? 'page' : undefined}
+        onClick={() => onSelect(item.id)}
+        style={{
+          position: 'relative', width: '100%', display: 'flex', alignItems: 'center', gap: 10,
+          padding: '8px 12px 8px 14px', borderRadius: 8, border: 'none', marginBottom: 1,
+          color: isActive ? '#fff' : '#9ca3af', fontSize: 13, fontWeight: isActive ? 600 : 500,
+          cursor: 'pointer', textAlign: 'left',
+        }}
+      >
+        {isActive && (
+          <span style={{ position: 'absolute', left: 0, top: 6, bottom: 6, width: 3, borderRadius: 2, background: '#a78bfa' }} />
+        )}
+        <Icon size={16} strokeWidth={2} color={isActive ? '#a78bfa' : '#6b7280'} style={{ flexShrink: 0 }} />
+        {item.label}
+      </button>
+    );
+  };
+
   return (
     <nav
       style={{
@@ -92,53 +112,34 @@ export default function Sidebar({ active, onSelect, connected }: { active: strin
         </div>
       </div>
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: '0 10px' }}>
-        {NAV_SECTIONS.map((section, si) => (
+      <div style={{ flex: 1, overflowY: 'auto', padding: '0 10px', minHeight: 0 }}>
+        {NAV_SECTIONS.slice(0, -1).map((section, si) => (
           <div key={si} style={{ marginBottom: 14 }}>
             {section.label && (
-              <div style={{ padding: '0 10px 6px', fontSize: 10.5, fontWeight: 700, letterSpacing: 0.8, color: '#4b5563', textTransform: 'uppercase' }}>
+              <div style={{ padding: '0 10px 6px', fontSize: 10.5, fontWeight: 700, letterSpacing: 0.8, color: '#6b7280', textTransform: 'uppercase' }}>
                 {section.label}
               </div>
             )}
-            {section.items.map((item) => {
-              const isActive = active === item.id;
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => onSelect(item.id)}
-                  style={{
-                    position: 'relative', width: '100%', display: 'flex', alignItems: 'center', gap: 10,
-                    padding: '8px 12px 8px 14px', borderRadius: 8, border: 'none', marginBottom: 1,
-                    background: isActive ? 'rgba(124,58,237,0.16)' : 'transparent',
-                    color: isActive ? '#fff' : '#9ca3af', fontSize: 13, fontWeight: isActive ? 600 : 500,
-                    cursor: 'pointer', textAlign: 'left', transition: 'background 0.1s, color 0.1s',
-                  }}
-                  onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.background = 'rgba(255,255,255,0.04)'; }}
-                  onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = 'transparent'; }}
-                >
-                  {isActive && (
-                    <span style={{ position: 'absolute', left: 0, top: 6, bottom: 6, width: 3, borderRadius: 2, background: '#a78bfa' }} />
-                  )}
-                  <Icon size={16} strokeWidth={2} color={isActive ? '#a78bfa' : '#6b7280'} style={{ flexShrink: 0 }} />
-                  {item.label}
-                </button>
-              );
-            })}
+            {section.items.map(navButton)}
           </div>
         ))}
       </div>
 
-      <div style={{ padding: '10px 18px 0', display: 'flex', alignItems: 'center', gap: 8, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 12, margin: '0 10px' }}>
+      {/* Connections and Settings stay in view however short the window is. */}
+      <div style={{ padding: '8px 10px 0', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+        {NAV_SECTIONS[NAV_SECTIONS.length - 1].items.map(navButton)}
+      </div>
+      <button
+        className="nav-item" onClick={() => onSelect('settings')} title="Account settings"
+        style={{ margin: '6px 10px 0', padding: '7px 14px', display: 'flex', alignItems: 'center', gap: 10, border: 'none', borderRadius: 8, cursor: 'pointer' }}
+      >
         <span style={{
-          width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
-          background: connected ? '#22c55e' : '#4b5563',
+          width: 7, height: 7, margin: '0 4.5px', borderRadius: '50%', flexShrink: 0,
+          background: connected ? '#22c55e' : '#6b7280',
           boxShadow: connected ? '0 0 6px #22c55e' : 'none',
         }} />
-        <span style={{ fontSize: 11.5, color: connected ? '#9ca3af' : '#6b7280' }}>
-          {connected ? 'Connected' : 'Not connected'}
-        </span>
-      </div>
+        <span style={{ fontSize: 11.5, color: '#9ca3af' }}>{connected ? 'Connected' : 'Not connected'}</span>
+      </button>
     </nav>
   );
 }

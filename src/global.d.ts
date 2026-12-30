@@ -69,6 +69,8 @@ declare global {
     meldUrl: string;
     obzidianUrl: string;
     obzidianPassword: string;
+    broadcastAutoConnect: { obs: boolean; obzidian: boolean; meld: boolean };
+    testHotkeysEnabled: boolean;
     overlayDisplayId: number | null;
     minimizeToTrayOnClose: boolean;
     trayHintShown: boolean;
@@ -102,6 +104,7 @@ declare global {
   interface HueBridgeConfig {
     bridgeIp: string;
     username: string;
+    bridgeId?: string;
   }
 
   interface LightDeviceConfig {
@@ -109,6 +112,7 @@ declare global {
     provider: LightProvider;
     name: string;
     ip?: string;
+    hardwareId?: string; // permanent id, used to find it again when its address changes
     bridgeIp?: string;
     hueLightId?: string;
   }
@@ -118,6 +122,7 @@ declare global {
     provider: LightProvider;
     name: string;
     reachable: boolean;
+    stateUnknown?: boolean;
     on: boolean;
     brightness: number;
     color: string;
@@ -291,6 +296,7 @@ declare global {
   interface ObsStatus {
     connected: boolean;
     connecting: boolean;
+    retrying?: boolean;
     currentScene: string | null;
     scenes: ObsSceneInfo[];
     error?: string;
@@ -340,6 +346,7 @@ declare global {
   interface MeldStatus {
     connected: boolean;
     connecting: boolean;
+    retrying?: boolean;
     currentSceneId: string | null;
     scenes: MeldSceneInfo[];
     layers: MeldLayerInfo[];
@@ -364,13 +371,14 @@ declare global {
       loginWithTwitch: () => Promise<IpcResult>;
       disconnect: () => Promise<void>;
       setMinimizeToTray: (enabled: boolean) => Promise<IpcResult>;
-      onStatus: (cb: (status: DesktopStatus) => void) => void;
+      setTestHotkeys: (enabled: boolean) => Promise<IpcResult>;
+      onStatus: (cb: (status: DesktopStatus) => void) => () => void;
 
       windowMinimize: () => Promise<void>;
       windowMaximizeToggle: () => Promise<void>;
       windowClose: () => Promise<void>;
       windowIsMaximized: () => Promise<boolean>;
-      onWindowMaximizedChange: (cb: (maximized: boolean) => void) => void;
+      onWindowMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
       getAppVersion: () => Promise<string>;
 
       testJumpscare: () => Promise<void>;
@@ -396,7 +404,7 @@ declare global {
       obsStopStream: () => Promise<IpcResult>;
       obsStartRecord: () => Promise<IpcResult>;
       obsStopRecord: () => Promise<IpcResult>;
-      onObsStatus: (cb: (status: ObsStatus) => void) => void;
+      onObsStatus: (cb: (status: ObsStatus) => void) => () => void;
 
       obzidianGetStatus: () => Promise<ObsStatus>;
       obzidianConnect: (url: string, password: string) => Promise<IpcResult>;
@@ -408,7 +416,7 @@ declare global {
       obzidianStopStream: () => Promise<IpcResult>;
       obzidianStartRecord: () => Promise<IpcResult>;
       obzidianStopRecord: () => Promise<IpcResult>;
-      onObzidianStatus: (cb: (status: ObsStatus) => void) => void;
+      onObzidianStatus: (cb: (status: ObsStatus) => void) => () => void;
 
       meldGetStatus: () => Promise<MeldStatus>;
       meldConnect: (url: string) => Promise<IpcResult>;
@@ -420,16 +428,17 @@ declare global {
       meldStopStream: () => Promise<IpcResult>;
       meldStartRecord: () => Promise<IpcResult>;
       meldStopRecord: () => Promise<IpcResult>;
-      onMeldStatus: (cb: (status: MeldStatus) => void) => void;
+      onMeldStatus: (cb: (status: MeldStatus) => void) => () => void;
 
       lightsListDevices: () => Promise<LightDeviceConfig[]>;
+      lightsFindMoved: () => Promise<number>;
       lightsListLiveStates: () => Promise<LightState[]>;
       lightsAddWled: (ip: string, name?: string) => Promise<IpcResult & { device?: LightDeviceConfig }>;
       lightsDiscoverWled: () => Promise<WledDiscoveryResult[]>;
-      onLightsDiscoverWledProgress: (cb: (p: { scanned: number; total: number }) => void) => void;
+      onLightsDiscoverWledProgress: (cb: (p: { scanned: number; total: number }) => void) => () => void;
       lightsAddElgato: (ip: string, name?: string) => Promise<IpcResult & { device?: LightDeviceConfig }>;
       lightsDiscoverElgato: () => Promise<ElgatoDiscoveryResult[]>;
-      onLightsDiscoverElgatoProgress: (cb: (p: { scanned: number; total: number }) => void) => void;
+      onLightsDiscoverElgatoProgress: (cb: (p: { scanned: number; total: number }) => void) => () => void;
       lightsDiscoverGovee: () => Promise<GoveeDiscoveryOutcome>;
       lightsAddGovee: (ip: string, name?: string, sku?: string) => Promise<IpcResult & { device?: LightDeviceConfig }>;
       lightsDiscoverMagicHome: () => Promise<MagicHomeDiscoveryResult[]>;
@@ -455,6 +464,7 @@ declare global {
       lightsFireReaction: (id: string) => Promise<IpcResult>;
       lightsStopReaction: (id: string) => Promise<void>;
       lightsListRunningReactions: () => Promise<string[]>;
+      onLightsRunningReactions: (cb: (ids: string[]) => void) => () => void;
 
       voice: {
         getSettings: () => Promise<{
@@ -469,11 +479,11 @@ declare global {
         setLiveCaptionsEnabled: (enabled: boolean) => Promise<{ ok: boolean }>;
         isModelReady: () => Promise<boolean>;
         downloadModel: () => Promise<{ ok: boolean; error?: string }>;
-        onDownloadProgress: (cb: (pct: number) => void) => void;
+        onDownloadProgress: (cb: (pct: number) => void) => () => void;
         setCaptionsModel: (key: WhisperModelKey) => Promise<{ ok: boolean }>;
         isWhisperModelReady: (key: WhisperModelKey) => Promise<boolean>;
         downloadWhisperModel: (key: WhisperModelKey) => Promise<{ ok: boolean; error?: string }>;
-        onDownloadWhisperProgress: (cb: (pct: number) => void) => void;
+        onDownloadWhisperProgress: (cb: (pct: number) => void) => () => void;
         getHeardLog: () => Promise<{ text: string; confidence: number; matchedPhrase: string | null; at: number }[]>;
         getLivePartial: () => Promise<string>;
         getPhrases: () => Promise<VoicePhraseInfo[]>;
@@ -549,9 +559,9 @@ declare global {
 
       chatFeed: {
         getRecent: () => Promise<{ chat: ChatFeedMessage[]; events: EventFeedItem[] }>;
-        onMessage: (cb: (msg: ChatFeedMessage) => void) => void;
-        onMessageDeleted: (cb: (id: string) => void) => void;
-        onEvent: (cb: (evt: EventFeedItem) => void) => void;
+        onMessage: (cb: (msg: ChatFeedMessage) => void) => () => void;
+        onMessageDeleted: (cb: (id: string) => void) => () => void;
+        onEvent: (cb: (evt: EventFeedItem) => void) => () => void;
         getViewerInfo: (usernames: string[], platform: 'kick' | 'twitch') => Promise<Record<string, ViewerInfo>>;
         getThreatSettings: () => Promise<{ minThreatLevelToWarn: number }>;
         getKickSubscriberBadges: (slug: string) => Promise<{ badges: { months: number; badge_image?: { src?: string } }[] }>;
@@ -642,7 +652,7 @@ declare global {
         getStatus: () => Promise<UpdaterStatus>;
         check: () => Promise<{ ok: boolean; error?: string }>;
         install: () => Promise<void>;
-        onStatus: (cb: (status: UpdaterStatus) => void) => void;
+        onStatus: (cb: (status: UpdaterStatus) => void) => () => void;
       };
     };
   }

@@ -13,11 +13,12 @@
 // each widened server-side to also accept this app's own API-key
 // credential (see each route's own comment on the server for why that's
 // safe). Kick/Twitch "Connect" buttons and bot-account connect both open a
-// real OAuth window via electron/oauth-login.ts, same as the Home tab's own
+// real OAuth window via electron/oauth-login.ts, same as the Settings tab's own
 // "Login with Kick/Twitch" already does — never a webview.
 import { useState, useEffect, useCallback } from 'react';
 import { Link2, Zap, RefreshCw, Bot, Lock, Crown, Clapperboard } from 'lucide-react';
 import { Page, Section, Button, COLORS } from '../components/ui';
+import { attempt } from '../lib/attempt';
 
 interface ConnectionsPageProps {
   userId: string | null;
@@ -33,7 +34,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
   const [disconnectingTwitch, setDisconnectingTwitch] = useState(false);
 
   const loadStatus = useCallback(() => { window.kickpulseDesktop.getStatus().then(setStatus); }, []);
-  useEffect(() => { loadStatus(); window.kickpulseDesktop.onStatus(setStatus); }, [loadStatus]);
+  useEffect(() => { loadStatus(); return window.kickpulseDesktop.onStatus(setStatus); }, [loadStatus]);
 
   // Kick web session for Clips (2026-10-29) — separate from the OAuth link
   // above; see electron/kickWebLogin.ts's header for why this needs its
@@ -101,7 +102,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
   if (!userId || !status) {
     return (
       <Page title="Connections" icon={<Link2 size={22} color={COLORS.accent} />} subtitle="Platforms, bot accounts, and everything else your stream connects to.">
-        <Section><p style={{ fontSize: 13, color: COLORS.textDim }}>Connect your account first (Home tab).</p></Section>
+        <Section><p style={{ fontSize: 13, color: COLORS.textDim }}>Loading…</p></Section>
       </Page>
     );
   }
@@ -128,7 +129,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
     }
     if (!confirm('Disconnect Twitch? This will stop Twitch events and chat from working.')) return;
     setDisconnectingTwitch(true);
-    await window.kickpulseDesktop.connections.disconnectTwitch();
+    await attempt('Disconnecting Twitch', () => window.kickpulseDesktop.connections.disconnectTwitch());
     setDisconnectingTwitch(false);
     loadStatus();
     loadSubs();
@@ -157,13 +158,13 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
   const disconnectYoutube = async () => {
     if (!confirm('Disconnect YouTube? This will stop YouTube live chat capture and song requests from that platform.')) return;
     setDisconnectingYt(true);
-    await window.kickpulseDesktop.connections.disconnectYoutube();
+    await attempt('Disconnecting YouTube', () => window.kickpulseDesktop.connections.disconnectYoutube());
     setDisconnectingYt(false);
     loadYoutube();
   };
   const disconnectYoutubeSecondary = async () => {
     setDisconnectingYtSecondary(true);
-    await window.kickpulseDesktop.connections.disconnectYoutubeSecondary();
+    await attempt('Disconnecting the second channel', () => window.kickpulseDesktop.connections.disconnectYoutubeSecondary());
     setDisconnectingYtSecondary(false);
     loadYoutube();
   };
@@ -181,7 +182,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
   const disconnectTiktok = async () => {
     if (!confirm('Disconnect TikTok? This will stop TikTok live chat capture.')) return;
     setDisconnectingTiktok(true);
-    await window.kickpulseDesktop.connections.disconnectTiktok();
+    await attempt('Disconnecting TikTok', () => window.kickpulseDesktop.connections.disconnectTiktok());
     setDisconnectingTiktok(false);
     loadTiktok();
   };
@@ -195,7 +196,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
   };
   const disconnectBot = async (platform: 'kick' | 'twitch') => {
     setBotDisconnecting(platform);
-    await window.kickpulseDesktop.connections.disconnectBot(platform);
+    await attempt('Disconnecting the bot account', () => window.kickpulseDesktop.connections.disconnectBot(platform));
     setBotDisconnecting(null);
     loadBotStatus();
   };
@@ -241,7 +242,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
         <div style={rowBox}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ color: YOUTUBE_COLOR, fontWeight: 900, fontSize: 13 }}>▶</span>
+              <div style={iconBox}><span style={{ color: YOUTUBE_COLOR, fontWeight: 900, fontSize: 13 }}>▶</span></div>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>YouTube</div>
                 {youtubeInfo?.connected
@@ -293,11 +294,14 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
         {/* TikTok — typed handle only, no API/verification at all exists. */}
         <div style={rowBox}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>TikTok</div>
-              {tiktokInfo?.connected
-                ? <div style={{ fontSize: 11, color: COLORS.textDim }}>@{tiktokInfo.username}</div>
-                : <div style={{ fontSize: 11, color: COLORS.textFaint }}>Live chat capture</div>}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={iconBox}><span style={{ fontWeight: 900, fontSize: 13 }}>♪</span></div>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>TikTok</div>
+                {tiktokInfo?.connected
+                  ? <div style={{ fontSize: 11, color: COLORS.textDim }}>@{tiktokInfo.username}</div>
+                  : <div style={{ fontSize: 11, color: COLORS.textFaint }}>Live chat capture</div>}
+              </div>
             </div>
             {tiktokInfo?.connected && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -311,7 +315,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
               <input value={tiktokHandleInput} onChange={e => setTiktokHandleInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') connectTiktok(); }}
                 placeholder="@yourusername" style={{ ...inputStyle, flex: 1 }} />
-              <Button onClick={connectTiktok} disabled={connectingTiktok || !tiktokHandleInput.trim()}>
+              <Button variant="primary" onClick={connectTiktok} disabled={connectingTiktok || !tiktokHandleInput.trim()}>
                 {connectingTiktok ? 'Connecting…' : 'Connect →'}
               </Button>
             </div>
@@ -328,7 +332,7 @@ export default function ConnectionsPage({ userId }: ConnectionsPageProps) {
         <div style={rowBox}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ width: 28, height: 28, borderRadius: 8, background: COLORS.panel, border: `1px solid ${COLORS.border}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <div style={iconBox}>
                 <Clapperboard size={14} color={KICK_COLOR} />
               </div>
               <div>
@@ -440,7 +444,7 @@ function PlatformRow({ icon, name, color, connected, username, onConnect, connec
     <div style={rowBox}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div style={{ width: 28, height: 28, borderRadius: 8, background: COLORS.panel, border: `1px solid ${COLORS.border}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={iconBox}>
             {icon}
           </div>
           <div>
@@ -501,6 +505,7 @@ function SubRow({ label, sub, active, onSubscribe, subscribing, disabled, disabl
 function connectedPill(color: string): React.CSSProperties {
   return { fontSize: 10, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: `${color}22`, color, border: `1px solid ${color}44` };
 }
+const iconBox: React.CSSProperties = { width: 28, height: 28, borderRadius: 8, background: COLORS.panel, border: `1px solid ${COLORS.border}`, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 };
 const rowBox: React.CSSProperties = { padding: 12, borderRadius: 10, background: COLORS.panelAlt, marginBottom: 10 };
 const linkBtn: React.CSSProperties = { background: 'none', border: 'none', cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center' };
 const inputStyle: React.CSSProperties = {

@@ -6,9 +6,9 @@
 import { useEffect, useState } from 'react';
 
 export function useWebviewPreloadUrl(): string | null {
-  const [url, setUrl] = useState<string | null>(null);
+  const [url, setUrl] = useState<string | null>(null); // null = not known yet, '' = unavailable
   useEffect(() => {
-    window.kickpulseDesktop.getWebviewPreloadUrl().then(setUrl).catch(() => {});
+    window.kickpulseDesktop.getWebviewPreloadUrl().then((u) => setUrl(u || '')).catch(() => setUrl(''));
   }, []);
   return url;
 }

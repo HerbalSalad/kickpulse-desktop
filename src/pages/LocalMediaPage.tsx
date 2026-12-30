@@ -1,100 +1,87 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
+import { FolderOpen, Plus, Copy, Check, Trash2, Music, Film } from 'lucide-react';
+import { Page, Section, Button, IconButton, EmptyState, COLORS } from '../components/ui';
+import { errorText } from '../lib/attempt';
+
+const api = window.kickpulseDesktop;
+const isImage = (name: string) => /\.(png|jpe?g|gif|webp)$/i.test(name);
+const isAudio = (name: string) => /\.(mp3|wav|ogg)$/i.test(name);
 
 export default function LocalMediaPage() {
-  const [items, setItems] = useState<LocalMediaItem[]>([]);
-  const [serverInfo, setServerInfo] = useState<MediaServerInfo | null>(null);
+  const [items, setItems] = useState<LocalMediaItem[] | null>(null);
+  const [server, setServer] = useState<MediaServerInfo | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const refresh = () => window.kickpulseDesktop.listMediaFiles().then(setItems);
-
+  const run = async (what: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await what();
+      setItems(await api.listMediaFiles());
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  useEffect(() => { run(async () => setServer(await api.getMediaServerInfo())); }, []);
   useEffect(() => {
-    refresh();
-    window.kickpulseDesktop.getMediaServerInfo().then(setServerInfo);
-  }, []);
+    if (!copiedId) return;
+    const timer = setTimeout(() => setCopiedId(null), 1500);
+    return () => clearTimeout(timer);
+  }, [copiedId]);
 
-  const addFile = async () => {
-    const item = await window.kickpulseDesktop.addMediaFile();
-    if (item) refresh();
+  const urlFor = (id: string) => (server?.port ? `${server.baseUrl}/media/${id}` : null);
+  const copy = async (id: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+    } catch (err) {
+      setError(errorText(err));
+    }
   };
 
-  const removeFile = async (id: string) => {
-    await window.kickpulseDesktop.removeMediaFile(id);
-    refresh();
-  };
-
-  const urlFor = (id: string) => (serverInfo ? `${serverInfo.baseUrl}/media/${id}` : '');
-
-  const copy = (id: string) => {
-    navigator.clipboard.writeText(urlFor(id));
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
-  };
-
+  const add = <Button variant="primary" onClick={() => run(api.addMediaFile)}><Plus size={14} />Add File</Button>;
   return (
-    <div style={{ padding: 28, maxWidth: 760 }}>
-      <h1 style={{ fontSize: 22, marginBottom: 4 }}>Local Media</h1>
-      <p style={{ color: '#9ca3af', fontSize: 13, marginTop: 0, marginBottom: 20 }}>
-        Add a file from this PC to get a stable URL you can paste into any widget's "paste a URL" field —
-        on the website, or in the tabs on the left — exactly like any other image/video/audio link.
-        {!serverInfo?.port && ' Local media server isn’t running — restart the app.'}
-      </p>
-
-      <button onClick={addFile} style={{ ...btn('#16a34a'), marginBottom: 16 }}>
-        + Add File
-      </button>
-
-      {items.length === 0 && (
-        <div style={{ color: '#6b7280', fontSize: 13, padding: 20, textAlign: 'center' }}>
-          No local files added yet.
-        </div>
+    <Page
+      title="Local Media"
+      icon={<FolderOpen size={22} color={COLORS.accent} />}
+      subtitle={'Turn a file on this PC into a link you can paste into any widget\'s "paste a URL" field. Links work on this PC while the app is running.'}
+      actions={items?.length ? add : undefined}
+    >
+      {server && !server.port && (
+        <Section style={{ borderColor: 'rgba(245,158,11,0.4)' }}>
+          <div style={{ fontSize: 13, color: COLORS.warn }}>
+            The local media server couldn't start, so links won't work. Another copy of KickPulse Desktop may be running. Close it, then restart the app.
+          </div>
+        </Section>
       )}
-
-      {items.map((item) => (
-        <div
-          key={item.id}
-          style={{
-            ...card,
-            marginTop: 10,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {item.fileName}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2, wordBreak: 'break-all' }}>{urlFor(item.id)}</div>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-            <button onClick={() => copy(item.id)} style={btn('#374151')}>
-              {copiedId === item.id ? 'Copied!' : 'Copy URL'}
-            </button>
-            <button onClick={() => removeFile(item.id)} style={btn('#7f1d1d')}>
-              Remove
-            </button>
-          </div>
-        </div>
-      ))}
-    </div>
+      {error && <div style={{ color: '#f87171', fontSize: 12, marginBottom: 12 }}>{error}</div>}
+      {items?.length === 0 && (
+        <EmptyState title="No files yet" body="Add an image, video or sound to get a link for it." action={add} />
+      )}
+      {!!items?.length && (
+        <Section title="Your files">
+          {items.map((item) => {
+            const url = urlFor(item.id);
+            return (
+              <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 8px', borderBottom: `1px solid ${COLORS.border}` }}>
+                <div style={{ width: 40, height: 40, borderRadius: 8, flexShrink: 0, overflow: 'hidden', background: COLORS.panelAlt, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  {url && isImage(item.fileName)
+                    ? <img src={url} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    : isAudio(item.fileName) ? <Music size={16} color={COLORS.textDim} /> : <Film size={16} color={COLORS.textDim} />}
+                </div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div title={item.filePath} style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.fileName}</div>
+                  {url && <div style={{ fontSize: 11, color: COLORS.textDim, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{url}</div>}
+                </div>
+                <Button disabled={!url} onClick={() => url && copy(item.id, url)}>
+                  {copiedId === item.id ? <><Check size={13} />Copied</> : <><Copy size={13} />Copy link</>}
+                </Button>
+                <IconButton title="Remove" danger onClick={() => run(() => api.removeMediaFile(item.id))}><Trash2 size={13} /></IconButton>
+              </div>
+            );
+          })}
+        </Section>
+      )}
+    </Page>
   );
-}
-
-const card: CSSProperties = {
-  background: '#111827',
-  borderRadius: 10,
-  padding: 16,
-};
-
-function btn(bg: string): CSSProperties {
-  return {
-    background: bg,
-    color: '#fff',
-    border: 'none',
-    borderRadius: 8,
-    padding: '8px 14px',
-    fontSize: 13,
-    cursor: 'pointer',
-  };
 }

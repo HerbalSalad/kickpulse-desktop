@@ -6,6 +6,7 @@
   "main": "dist-electron/main.js",
   "type": "commonjs",
   "scripts": {
+    "postinstall": "install-electron",
     "dev": "node scripts/dev.js",
     "build:electron": "tsc -p electron/tsconfig.build.json",
     "build": "npm run build:electron && vite build",
@@ -37,7 +38,9 @@
       ],
       "signtoolOptions": {
         "sign": "./scripts/sign-windows.js",
-        "signingHashAlgorithms": ["sha256"]
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
       }
     },
     "nsis": {
@@ -71,7 +74,7 @@
     "@types/ws": "^8.5.0",
     "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "^4.3.0",
-    "electron": "^33.2.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",

@@ -3,7 +3,7 @@
 // Reactions (electron/light-reactions.ts) are split into two real lifecycles
 // instead of one "loop or don't" flag: a Scene is the baseline that gets
 // applied once on launch and RESTORED automatically whenever a Reaction
-// finishes — Reactions are the only thing that ever interrupts it.
+// finishes (lights-manager.ts's releaseEffect does the restoring) — Reactions are the only thing that ever interrupts it.
 import { loadConfig, saveConfig } from './store';
 import * as lights from './lights-manager';
 import type { LightScene } from './types';
@@ -28,7 +28,7 @@ export function saveScene(scene: Partial<LightScene> & { name: string; targets: 
     saveConfig({ lightScenes: next });
     // Editing the scene you're currently sitting in should actually change
     // what's lit right now, not just what gets restored next time.
-    if (cfg.activeLightSceneId === id) applyScene(id);
+    if (cfg.activeLightSceneId === id) void applyScene(id);
     return next.find((s) => s.id === id)!;
   }
   const created: LightScene = { id: uid(), name: scene.name, targets: scene.targets };
@@ -43,8 +43,7 @@ export function deleteScene(id: string): void {
 }
 
 /** Applies a scene's targets to the real devices WITHOUT changing which
- *  scene is persisted as active — used internally (restoring after a
- *  Reaction ends) and by setActiveScene below (which does both). */
+ *  scene is persisted as active — setActiveScene below does both. */
 export async function applyScene(id: string): Promise<{ ok: boolean; error?: string }> {
   const scene = listScenes().find((s) => s.id === id);
   if (!scene) return { ok: false, error: 'Scene not found' };
@@ -60,14 +59,15 @@ export async function applyScene(id: string): Promise<{ ok: boolean; error?: str
 
 /** Makes `id` the new baseline AND applies it immediately. */
 export async function setActiveScene(id: string): Promise<{ ok: boolean; error?: string }> {
-  const result = await applyScene(id);
-  if (result.ok) saveConfig({ activeLightSceneId: id });
-  return result;
+  if (!listScenes().some((s) => s.id === id)) return { ok: false, error: 'Scene not found' };
+  // Saved first: an offline light can take seconds to give up, and a Reaction
+  // ending in the meantime has to go back to THIS scene.
+  saveConfig({ activeLightSceneId: id });
+  return applyScene(id);
 }
 
 /** Re-applies whichever scene is currently active — called once at app
- *  launch (main.ts) and after any Reaction finishes (light-reactions.ts).
- *  A no-op if nothing's been set active yet (nothing to return to). */
+ *  launch (main.ts). A no-op if nothing's been set active yet (nothing to return to). */
 export async function applyActiveScene(): Promise<void> {
   const id = getActiveSceneId();
   if (id) await applyScene(id);

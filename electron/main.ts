@@ -25,49 +25,23 @@ import {
 } from './chat-feed';
 import { getKickEmotes } from './kick-emotes';
 import {
-  getMe, getJumpscareConfig, getScenesConfig, reportObsState, reportObsSources, reportObsFilters,
-  reportObzidianState, reportObzidianSources, reportObzidianFilters,
-  reportMeldState, reportMeldLayers, reportMeldEffects, reportLightDevices,
-  reportLightScenes, reportLightReactions, reportVoiceEnabled,
-  listStreamInfoPresets, createStreamInfoPreset, deleteStreamInfoPreset, applyStreamInfoPreset,
-  listPulseRules, createPulseRule, updatePulseRule, deletePulseRule,
-  listPulseJobs, skipPulseJob, cancelPulseJob,
-  getKickRewards, getTwitchRewards, getPointsRewards, getCounters, getTtsVoices, searchStreamCategories, runPulseAction,
-  listCommands, createCommand, updateCommand, deleteCommand, testSendCommand,
-  listCountersFull, createCounter, adjustCounter, deleteCounter,
-  getSpamFilter, saveSpamFilter, getChatbotSettings, saveChatbotSettings,
-  testSendChatAlert, testSendLevelUp,
-  getModerationPending, resolveSongRequest, resolveRedemption, approveDonation, dismissDonation, moderationAction, deleteChatMessage,
-  getChatSettings, setChatMode, getViewerInfo, getCommunityBanSettings, setCommunityBanSettings, getKickSubscriberBadges,
-  sendKickChatAsUser, sendTwitchChatAsUser, getTwitchEmotes,
-  getCommunityBanList, applyCommunityBans, unbanCommunityBanEntry, unbanAllCommunityBans,
-  getViewerFlags, addViewerFlag, removeViewerFlag, getBanSquads, createBanSquad, joinBanSquad, leaveBanSquad,
-  getYoutubeStatus, connectYoutube, connectYoutubeSecondary, disconnectYoutube, disconnectYoutubeSecondary,
-  getTiktokStatus, connectTiktok, disconnectTiktok, disconnectTwitchPlatform,
-  getBotIdentityStatus, disconnectBotIdentity,
-  getClipSettings, setClipSettings,
-  getSubscriptionStatus, subscribeEvents,
-  getDiscordSettings, saveDiscordSettings, testDiscordWebhook, deleteAccount,
+  getMe, getJumpscareConfig, getScenesConfig, getViewerInfo, getCommunityBanSettings,
+  getKickSubscriberBadges, sendKickChatAsUser, sendTwitchChatAsUser, getTwitchEmotes, getYoutubeStatus,
+  connectYoutube, connectYoutubeSecondary, disconnectYoutube, disconnectYoutubeSecondary, getTiktokStatus,
+  connectTiktok, disconnectTiktok, disconnectTwitchPlatform, getBotIdentityStatus, disconnectBotIdentity,
+  getSubscriptionStatus, subscribeEvents, deleteAccount,
 } from './api';
+import { registerBroadcastIpc, handleBroadcastEvent, reportBroadcast, autoConnectBroadcast, disconnectBroadcast } from './ipc/broadcast';
+import { registerLightsIpc, handleLightEvent, reportLights } from './ipc/lights';
+import { registerVoiceSettingsIpc, resumeVoice, reportVoiceEnabledNow, setVoiceEnabled } from './ipc/voice';
+import { registerWebsiteIpc, requireApiKey } from './ipc/website';
 import { startMediaServer } from './media-server';
-import * as obsClient from './obs-client';
-import * as obzidianClient from './obzidian-client';
-import * as meldClient from './meld-client';
 import * as lights from './lights-manager';
 import * as lightScenes from './light-scenes';
-import * as lightReactions from './light-reactions';
 import { createKickClip } from './kick-clip';
 import { postClipResult } from './clip-result-report';
 import { getKickWebSessionStatus, openKickWebLogin } from './kickWebLogin';
-import {
-  startVoiceListening, stopVoiceListening, setVoiceInputDevice, isVoiceListening, registerVoiceIpc,
-} from './voice-window';
-import {
-  getHeardLog, getCachedPhrases, getLivePartialText, invalidateRecognizer, ensureModelDownloaded,
-  isModelReady,
-} from './voiceCommands';
-import { configureWhisperCaptions, setWhisperCaptionsEnabled, setCompareModeEnabled, getCompareLog } from './whisperCaptions';
-import { isWhisperModelReady, downloadWhisperModel, type WhisperModelKey } from './whisperModels';
+import { isVoiceListening } from './voice-window';
 import type {
   JumpscarePayload, DesktopStatus, JumpscareConfigResponse, MediaServerInfo,
   ScenesConfigResponse,
@@ -111,12 +85,14 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 app.on('second-instance', () => {
-  createMainWindow();
+  // A second launch can land before this one has finished starting.
+  app.whenReady().then(createMainWindow);
 });
 
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
 
-const TEST_HOTKEY = 'CommandOrControl+Alt+J';
+const TEST_JUMPSCARE_HOTKEY = 'CommandOrControl+Alt+J';
+const TEST_SCENE_HOTKEY = 'CommandOrControl+Alt+S';
 
 // A bundled, no-network-dependency demo scene — same "the test button always
 // does SOMETHING, even before any real config exists" reasoning
@@ -174,6 +150,7 @@ let mediaServerInfo: MediaServerInfo | null = null;
 
 function createMainWindow(): void {
   if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
     return;
@@ -228,7 +205,14 @@ function createMainWindow(): void {
   // off in Settings (minimizeToTrayOnClose: false).
   mainWindow.on('close', (e) => {
     if (isQuitting) return;
-    if (loadConfig().minimizeToTrayOnClose === false) return;
+    if (loadConfig().minimizeToTrayOnClose === false) {
+      // The overlay is a window too, so closing this one alone would leave
+      // the app running invisibly ('window-all-closed' never comes). Quit
+      // closes this window itself, so don't also close it from in here.
+      e.preventDefault();
+      setImmediate(() => app.quit());
+      return;
+    }
     e.preventDefault();
     mainWindow?.hide();
     if (!loadConfig().trayHintShown) {
@@ -236,47 +220,35 @@ function createMainWindow(): void {
       saveConfig({ trayHintShown: true });
     }
   });
-  mainWindow.webContents.on('console-message', (_e, _level, message) => {
+  mainWindow.webContents.on('console-message', ({ message }) => {
     console.log('[app console]', message);
   });
   mainWindow.on('maximize', () => mainWindow?.webContents.send('window:maximized-change', true));
   mainWindow.on('unmaximize', () => mainWindow?.webContents.send('window:maximized-change', false));
 }
 
-function setStatus(next: DesktopStatus): void {
-  currentStatus = next;
-  mainWindow?.webContents.send('status-update', currentStatus);
-}
+// Set once everything below is wired up — see its own comment there.
+let reportEverything: () => void = () => {};
 
-// setVoiceEnabled — extracted from the 'voice:set-enabled' IPC handler
-// (2026-10-27) so the new voice.setEnabled WS case (the Stream Deck plugin's
-// own "Toggle Voice Commands" button, routed through the same WS hub every
-// other remote-control action already uses) can share the exact same
-// enable/disable logic, including the "model not downloaded yet" guard,
-// instead of a second, drifting copy of it.
-function setVoiceEnabled(enabled: boolean): { ok: boolean; needsModelDownload?: boolean } {
-  if (enabled && !isModelReady()) {
-    return { ok: false, needsModelDownload: true };
-  }
-  saveConfig({ voiceEnabled: enabled });
-  if (enabled) startVoiceListening(loadConfig().voiceInputDeviceId);
-  else stopVoiceListening();
-  reportVoiceEnabledNow();
-  return { ok: true };
-}
-
-// reportVoiceEnabledNow — tells the website whether Voice Commands is
-// actually on right now, so the Stream Deck plugin's own Voice Commands
-// button can show a real green/red fill instead of guessing. Called right
-// here (covers both the IPC handler and the voice.setEnabled WS case, since
-// both already funnel through setVoiceEnabled above), plus once at startup
-// and on the same periodic interval the light/OBS/Meld state reports
-// already use, same reasoning as those: an open-but-idle app shouldn't look
-// stale to the website just because nothing happened to toggle in a while.
-function reportVoiceEnabledNow(): void {
+/** Re-fetches the jumpscare and scene settings. Keeps the current copy if the
+ *  website can't be reached. */
+async function refreshRemoteConfig(): Promise<void> {
   const apiKey = loadConfig().apiKey;
-  if (!apiKey) return;
-  reportVoiceEnabled(apiKey, loadConfig().voiceEnabled).catch(() => {});
+  if (!apiKey || !currentStatus.connected) return;
+  const [jumpscare, scenes] = await Promise.all([
+    getJumpscareConfig(apiKey).catch(() => null),
+    getScenesConfig(apiKey).catch(() => null),
+  ]);
+  if (loadConfig().apiKey !== apiKey) return; // signed out or switched meanwhile
+  if (jumpscare) remoteConfig = jumpscare;
+  if (scenes) scenesConfig = scenes;
+}
+
+function setStatus(next: DesktopStatus): void {
+  const justConnected = next.connected && next.me?.userId !== currentStatus.me?.userId;
+  currentStatus = next;
+  if (justConnected) reportEverything();
+  mainWindow?.webContents.send('status-update', currentStatus);
 }
 
 async function connectAccount(apiKey: string): Promise<void> {
@@ -404,177 +376,7 @@ function handleWsMessage(msg: any): void {
       mainWindow?.webContents.send('chat-feed:message', chatMsg);
       return;
     }
-    if (msg.event === 'obs.switchScene' && msg.payload?.sceneName) {
-      obsClient
-        .switchScene(msg.payload.sceneName)
-        .catch((err) => console.error('[obs] Pulse Engine scene switch failed', err?.message || err));
-      return;
-    }
-    // obs.startStream/stopStream/startRecord/stopRecord (2026-10-15) — same
-    // fire-and-forget shape as obs.switchScene right above: if the desktop
-    // app isn't running or isn't connected to OBS, nothing happens, with no
-    // error surfaced back to the rule (there's nowhere for one to go).
-    if (msg.event === 'obs.startStream') { obsClient.startStream().catch((err) => console.error('[obs] start stream failed', err?.message || err)); return; }
-    if (msg.event === 'obs.stopStream')  { obsClient.stopStream().catch((err) => console.error('[obs] stop stream failed', err?.message || err)); return; }
-    if (msg.event === 'obs.startRecord') { obsClient.startRecord().catch((err) => console.error('[obs] start record failed', err?.message || err)); return; }
-    if (msg.event === 'obs.stopRecord')  { obsClient.stopRecord().catch((err) => console.error('[obs] stop record failed', err?.message || err)); return; }
-    // obs.toggleSource (2026-10-16) — the obs_toggle_source Pulse Engine
-    // action's own broadcast. visible is explicit true/false, or
-    // undefined/absent to mean "toggle" — see obs-client.ts's
-    // toggleSourceVisible for how the real numeric sceneItemId gets
-    // resolved from the (sceneName, sourceName) pair at fire time.
-    if (msg.event === 'obs.toggleSource' && msg.payload?.sceneName && msg.payload?.sourceName) {
-      obsClient
-        .toggleSourceVisible(msg.payload.sceneName, msg.payload.sourceName, msg.payload.visible)
-        .catch((err) => console.error('[obs] Pulse Engine source toggle failed', err?.message || err));
-      return;
-    }
-    // obs.toggleFilter (2026-10-30) — the obs_toggle_filter Pulse Engine
-    // action's own broadcast. enabled is explicit true/false, or
-    // undefined/absent to mean "toggle". Momentary (flash on then off) is
-    // handled server-side (routes/pulseRules.js sends a second broadcast
-    // with enabled:false after the configured hold) — this handler just
-    // acts on whatever single enabled value it's given each time.
-    if (msg.event === 'obs.toggleFilter' && msg.payload?.sourceName && msg.payload?.filterName) {
-      obsClient
-        .toggleSourceFilterEnabled(msg.payload.sourceName, msg.payload.filterName, msg.payload.enabled)
-        .catch((err) => console.error('[obs] Pulse Engine filter toggle failed', err?.message || err));
-      return;
-    }
-    // obs.startReplayBuffer/stopReplayBuffer/saveReplayBuffer (2026-10-18) —
-    // the obs_start_replay_buffer/obs_stop_replay_buffer/obs_save_replay_buffer
-    // Pulse Engine actions' own broadcast — same fire-and-forget shape as
-    // obs.startStream/stopStream above. saveReplayBuffer is the real !clip
-    // command target.
-    if (msg.event === 'obs.startReplayBuffer') { obsClient.startReplayBuffer().catch((err) => console.error('[obs] start replay buffer failed', err?.message || err)); return; }
-    if (msg.event === 'obs.stopReplayBuffer')  { obsClient.stopReplayBuffer().catch((err) => console.error('[obs] stop replay buffer failed', err?.message || err)); return; }
-    if (msg.event === 'obs.saveReplayBuffer')  { obsClient.saveReplayBuffer().catch((err) => console.error('[obs] save replay buffer failed', err?.message || err)); return; }
-    // obs.startAitumBacktrack/stopAitumBacktrack/saveAitumBacktrack
-    // (2026-10-27) — Aitum Vertical's own separate replay buffer, reached
-    // through the SAME OBS websocket connection (it's a plugin, not a
-    // separate app) via CallVendorRequest. See obs-client.ts's header for
-    // how this was confirmed.
-    if (msg.event === 'obs.startAitumBacktrack') { obsClient.startAitumBacktrack().catch((err) => console.error('[obs] start Aitum backtrack failed', err?.message || err)); return; }
-    if (msg.event === 'obs.stopAitumBacktrack')  { obsClient.stopAitumBacktrack().catch((err) => console.error('[obs] stop Aitum backtrack failed', err?.message || err)); return; }
-    if (msg.event === 'obs.saveAitumBacktrack')  { obsClient.saveAitumBacktrack().catch((err) => console.error('[obs] save Aitum backtrack failed', err?.message || err)); return; }
-    // obzidian.* (2026-11-08) — same fire-and-forget, desktop-app-only shape
-    // as the obs.* events above, for streamers using Obzidian instead of
-    // OBS. Deliberately no obzidian.startAitumBacktrack/etc. — Aitum
-    // Vertical is a real OBS plugin with no Obzidian equivalent at all.
-    if (msg.event === 'obzidian.switchScene' && msg.payload?.sceneName) {
-      obzidianClient
-        .obzidianSwitchScene(msg.payload.sceneName)
-        .catch((err) => console.error('[obzidian] Pulse Engine scene switch failed', err?.message || err));
-      return;
-    }
-    if (msg.event === 'obzidian.startStream') { obzidianClient.obzidianStartStream().catch((err) => console.error('[obzidian] start stream failed', err?.message || err)); return; }
-    if (msg.event === 'obzidian.stopStream')  { obzidianClient.obzidianStopStream().catch((err) => console.error('[obzidian] stop stream failed', err?.message || err)); return; }
-    // canvasKey (2026-11-09) — optional; undefined (whichever canvas is
-    // active in Obzidian) unless a Pulse Engine rule explicitly picked
-    // Horizontal or Vertical (see PulseActionEditor.tsx's obzidianCanvasKey).
-    if (msg.event === 'obzidian.startRecord') { obzidianClient.obzidianStartRecord(msg.payload?.canvasKey).catch((err) => console.error('[obzidian] start record failed', err?.message || err)); return; }
-    if (msg.event === 'obzidian.stopRecord')  { obzidianClient.obzidianStopRecord(msg.payload?.canvasKey).catch((err) => console.error('[obzidian] stop record failed', err?.message || err)); return; }
-    if (msg.event === 'obzidian.toggleSource' && msg.payload?.sceneName && msg.payload?.sourceName) {
-      obzidianClient
-        .obzidianToggleSourceVisible(msg.payload.sceneName, msg.payload.sourceName, msg.payload.visible)
-        .catch((err) => console.error('[obzidian] Pulse Engine source toggle failed', err?.message || err));
-      return;
-    }
-    if (msg.event === 'obzidian.toggleFilter' && msg.payload?.sourceName && msg.payload?.filterName) {
-      obzidianClient
-        .obzidianToggleSourceFilterEnabled(msg.payload.sourceName, msg.payload.filterName, msg.payload.enabled)
-        .catch((err) => console.error('[obzidian] Pulse Engine filter toggle failed', err?.message || err));
-      return;
-    }
-    if (msg.event === 'obzidian.startReplayBuffer') { obzidianClient.obzidianStartReplayBuffer(msg.payload?.canvasKey).catch((err) => console.error('[obzidian] start replay buffer failed', err?.message || err)); return; }
-    if (msg.event === 'obzidian.stopReplayBuffer')  { obzidianClient.obzidianStopReplayBuffer(msg.payload?.canvasKey).catch((err) => console.error('[obzidian] stop replay buffer failed', err?.message || err)); return; }
-    if (msg.event === 'obzidian.saveReplayBuffer')  { obzidianClient.obzidianSaveReplayBuffer(msg.payload?.canvasKey).catch((err) => console.error('[obzidian] save replay buffer failed', err?.message || err)); return; }
-    // meld.* (2026-10-25) — same fire-and-forget, desktop-app-only shape as
-    // the obs.* events above, for streamers using Meld Studio instead of OBS.
-    if (msg.event === 'meld.switchScene' && msg.payload?.sceneId) {
-      meldClient.switchScene(msg.payload.sceneId).catch((err) => console.error('[meld] Pulse Engine scene switch failed', err?.message || err));
-      return;
-    }
-    if (msg.event === 'meld.toggleLayer' && msg.payload?.sceneId && msg.payload?.layerId) {
-      meldClient.toggleLayer(msg.payload.sceneId, msg.payload.layerId).catch((err) => console.error('[meld] Pulse Engine layer toggle failed', err?.message || err));
-      return;
-    }
-    // meld.toggleEffect (2026-10-30) — the meld_toggle_filter Pulse Engine
-    // action's own broadcast. enabled is explicit true/false, or
-    // undefined/absent to mean "just toggle". Momentary is handled
-    // server-side (a second broadcast with enabled:false after the hold).
-    if (msg.event === 'meld.toggleEffect' && msg.payload?.sceneId && msg.payload?.layerId && msg.payload?.effectId) {
-      meldClient
-        .toggleEffect(msg.payload.sceneId, msg.payload.layerId, msg.payload.effectId, msg.payload.enabled)
-        .catch((err) => console.error('[meld] Pulse Engine effect toggle failed', err?.message || err));
-      return;
-    }
-    if (msg.event === 'meld.startStream') { meldClient.startStream().catch((err) => console.error('[meld] start stream failed', err?.message || err)); return; }
-    if (msg.event === 'meld.stopStream')  { meldClient.stopStream().catch((err) => console.error('[meld] stop stream failed', err?.message || err)); return; }
-    if (msg.event === 'meld.startRecord') { meldClient.startRecord().catch((err) => console.error('[meld] start record failed', err?.message || err)); return; }
-    if (msg.event === 'meld.stopRecord')  { meldClient.stopRecord().catch((err) => console.error('[meld] stop record failed', err?.message || err)); return; }
-    // meld.recordClip/replayShow/replayDismiss (2026-10-26) — the
-    // meld_record_clip/meld_show_replay/meld_dismiss_replay Pulse Engine
-    // actions' own broadcast, Meld's real equivalent of OBS's replay buffer
-    // save (see meld-client.ts's header for how this was confirmed to
-    // exist at all). Same fire-and-forget shape as every other meld.*/obs.*
-    // event above.
-    if (msg.event === 'meld.recordClip') { meldClient.recordClip(msg.payload?.duration).catch((err) => console.error('[meld] record clip failed', err?.message || err)); return; }
-    if (msg.event === 'meld.replayShow') { meldClient.showReplay().catch((err) => console.error('[meld] show replay failed', err?.message || err)); return; }
-    if (msg.event === 'meld.replayDismiss') { meldClient.dismissReplay().catch((err) => console.error('[meld] dismiss replay failed', err?.message || err)); return; }
-    // light.setState (2026-10-15) — the light_set_state Pulse Engine action's
-    // own broadcast: payload.target is a specific configured light's id, or
-    // 'all'; payload.on/brightness/color are each optional (only the fields
-    // a rule actually set get applied — see lights-manager.ts's setDeviceState).
-    // Same fire-and-forget, no-devices-configured-is-a-silent-no-op shape as
-    // every other desktop-app-only action.
-    if (msg.event === 'light.setState' && msg.payload) {
-      const { target, on, brightness, color, momentary, holdMs, holdId } = msg.payload;
-      if (momentary) {
-        lights
-          .setDeviceStateMomentary(target || 'all', { on, brightness, color }, { holdMs: Math.max(50, Number(holdMs) || 1500), holdId })
-          .catch((err) => console.error('[lights] Pulse Engine momentary light update failed', err?.message || err));
-      } else {
-        lights
-          .setDeviceState(target || 'all', { on, brightness, color })
-          .catch((err) => console.error('[lights] Pulse Engine light update failed', err?.message || err));
-      }
-      return;
-    }
-    // light.revertHold (2026-10-22) — the server's authoritative "it's safe
-    // to revert now" signal for a momentary hold that's waiting on a paired
-    // TTS/sound effect to actually finish (Chat Bot Commands' "Duration"
-    // field) rather than a fixed local timer alone. See lights-manager.ts's
-    // setDeviceStateMomentary for the full reasoning.
-    if (msg.event === 'light.revertHold' && msg.payload?.holdId) {
-      lights.revertHold(msg.payload.holdId);
-      return;
-    }
-    // light.fireReaction (2026-10-18) — the light_fire_reaction Pulse Engine
-    // action's own broadcast: fires one of this app's own saved Light
-    // Reactions (electron/light-reactions.ts) by id — plays through its
-    // steps, then automatically restores whichever Light Scene is active.
-    // Entirely local — the server has no idea what's actually inside a
-    // reaction, it only ever relays "fire reaction X."
-    if (msg.event === 'light.fireReaction' && msg.payload?.reactionId) {
-      lightReactions.fireReaction(msg.payload.reactionId);
-      return;
-    }
-    // light.setScene (2026-10-18) — the light_set_scene Pulse Engine action's
-    // own broadcast: makes one of this app's own saved Light Scenes the new
-    // baseline and applies it immediately (e.g. "when stream starts, switch
-    // to the Cozy scene"). setAsDefault (2026-10-27, direct request — the
-    // Stream Deck plugin's own new "Set Light Scene" button wanted a way to
-    // apply a scene WITHOUT making it the new baseline, e.g. a quick one-off
-    // look that should still revert to the real default afterward) defaults
-    // to true so every rule saved before this field existed keeps its
-    // original, only-ever-had-one-behavior — applyScene (no payload, see
-    // electron/light-scenes.ts) is the new temporary-only path.
-    if (msg.event === 'light.setScene' && msg.payload?.sceneId) {
-      if (msg.payload.setAsDefault === false) lightScenes.applyScene(msg.payload.sceneId).catch(() => {});
-      else lightScenes.setActiveScene(msg.payload.sceneId).catch(() => {});
-      return;
-    }
+    if (handleBroadcastEvent(msg.event, msg.payload) || handleLightEvent(msg.event, msg.payload)) return;
     // voice.setEnabled (2026-10-27) — the Stream Deck plugin's own new
     // "Toggle Voice Commands" button, routed through the same WS hub as
     // every other remote-control action. mode 'toggle' flips whatever
@@ -591,26 +393,20 @@ function handleWsMessage(msg: any): void {
     // this mirrors its own handleWsEvent exactly: no kind-matching, every
     // fire already names its exact target scene by id). The website's own
     // widget does this same lookup against its own freshly-fetched config;
-    // this app does it against the ONE scenesConfig snapshot fetched at
-    // connect time, which is a real, accepted limitation (same shape as
-    // remoteConfig for jumpscares) — a scene edited on the website mid-
-    // stream won't be picked up here until the next reconnect.
+    // this app keeps a copy (refreshed every few minutes), and fetches again
+    // if asked for a scene it hasn't seen yet — one just made on the website.
     if (msg.event === 'scenes.play' && msg.payload?.sceneId) {
-      const scene = scenesConfig?.scenes.find((s) => s.id === msg.payload.sceneId);
-      if (!scene) {
-        console.warn('[scenes] scenes.play fired for an id this app has no config for', msg.payload.sceneId);
-        return;
+      const { sceneId, username, amount, message, viewers, reward } = msg.payload;
+      const play = () => {
+        const scene = scenesConfig?.scenes.find((s) => s.id === sceneId);
+        if (scene) playScene({ scene, tokens: { username, amount, message, viewers, reward } });
+        return !!scene;
+      };
+      if (!play()) {
+        refreshRemoteConfig()
+          .then(() => { if (!play()) console.warn('[scenes] scenes.play fired for an id this app has no config for', sceneId); })
+          .catch(() => {});
       }
-      playScene({
-        scene,
-        tokens: {
-          username: msg.payload.username,
-          amount: msg.payload.amount,
-          message: msg.payload.message,
-          viewers: msg.payload.viewers,
-          reward: msg.payload.reward,
-        },
-      });
       return;
     }
 
@@ -741,10 +537,21 @@ function testSceneNow(): void {
   });
 }
 
+/** Opt-in (Overlay page) — see testHotkeysEnabled in types.ts for why. */
+function applyTestHotkeys(): void {
+  globalShortcut.unregister(TEST_JUMPSCARE_HOTKEY);
+  globalShortcut.unregister(TEST_SCENE_HOTKEY);
+  if (!loadConfig().testHotkeysEnabled) return;
+  globalShortcut.register(TEST_JUMPSCARE_HOTKEY, () => {
+    fireJumpscare().catch((err) => console.error('[jumpscare] test hotkey failed', err));
+  });
+  globalShortcut.register(TEST_SCENE_HOTKEY, testSceneNow);
+}
+
 app.whenReady().then(async () => {
   createOverlayWindow(loadConfig().overlayDisplayId);
   createMainWindow();
-  createTray(() => mainWindow, () => app.quit());
+  createTray(createMainWindow, () => app.quit());
 
   // Self-heal if the CONFIGURED display gets unplugged mid-session — see
   // watchDisplayChanges's own comment. No need to notify the renderer here;
@@ -753,10 +560,7 @@ app.whenReady().then(async () => {
   // case" tradeoff this app already makes elsewhere, e.g. light devices).
   watchDisplayChanges(() => loadConfig().overlayDisplayId, () => {});
 
-  globalShortcut.register(TEST_HOTKEY, () => {
-    fireJumpscare().catch((err) => console.error('[jumpscare] test hotkey failed', err));
-  });
-  globalShortcut.register('CommandOrControl+Alt+S', testSceneNow);
+  applyTestHotkeys();
 
   try {
     mediaServerInfo = await startMediaServer(() => loadConfig().localMediaLibrary);
@@ -765,49 +569,12 @@ app.whenReady().then(async () => {
     console.error('[media server] failed to start', err?.message || err);
   }
 
-  obsClient.onObsStatusChange((status) => {
-    mainWindow?.webContents.send('obs-status-update', status);
-    // Report the live scene list up so Pulse Engine's own rule editor
-    // (PulseActionEditor.tsx's "Switch OBS Scene" action) can offer a real
-    // picker instead of a blind free-text field. An empty list is sent on
-    // disconnect too, deliberately — a stale scene list is worse than none.
-    const apiKey = loadConfig().apiKey;
-    if (apiKey) {
-      reportObsState(apiKey, status.scenes.map((s) => ({ sceneName: s.sceneName }))).catch(() => {
-        // Non-fatal — the website's picker just stays empty/stale a bit
-        // longer; nothing here is worth surfacing to the user.
-      });
-      reportObsSources(apiKey, status.sources).catch(() => {});
-      reportObsFilters(apiKey, status.filters).catch(() => {});
-    }
-  });
 
-  // Obzidian (2026-11-08) — same reporting shape as the OBS hook right
-  // above, so Pulse Engine's own rule editor can offer real scene/source/
-  // filter pickers for Obzidian too, reported separately from OBS's own
-  // picker data (see api.ts's reportObzidianState/Sources/Filters).
-  obzidianClient.onObzidianStatusChange((status) => {
-    mainWindow?.webContents.send('obzidian-status-update', status);
-    const apiKey = loadConfig().apiKey;
-    if (apiKey) {
-      reportObzidianState(apiKey, status.scenes.map((s) => ({ sceneName: s.sceneName }))).catch(() => {});
-      reportObzidianSources(apiKey, status.sources).catch(() => {});
-      reportObzidianFilters(apiKey, status.filters).catch(() => {});
-    }
-  });
-
-  // Meld Studio (2026-10-25) — same reporting shape as the OBS hook right
-  // above, so Pulse Engine's own rule editor can offer real scene/layer
-  // pickers for Meld too.
-  meldClient.onMeldStatusChange((status) => {
-    mainWindow?.webContents.send('meld-status-update', status);
-    const apiKey = loadConfig().apiKey;
-    if (apiKey) {
-      reportMeldState(apiKey, status.scenes).catch(() => {});
-      reportMeldLayers(apiKey, status.layers).catch(() => {});
-      reportMeldEffects(apiKey, status.effects).catch(() => {});
-    }
-  });
+  const sendToMainWindow = (channel: string, data: unknown) => mainWindow?.webContents.send(channel, data);
+  registerBroadcastIpc(sendToMainWindow);
+  registerLightsIpc(sendToMainWindow);
+  registerVoiceSettingsIpc();
+  registerWebsiteIpc();
 
   // Auto-update (2026-10-26) — see electron/updater.ts for the full
   // reasoning. Started here (not earlier in whenReady) so it fires after
@@ -822,6 +589,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('status:get', () => currentStatus);
   ipcMain.handle('config:set-minimize-to-tray', (_e, enabled: boolean) => {
     saveConfig({ minimizeToTrayOnClose: enabled });
+    return { ok: true };
+  });
+  ipcMain.handle('config:set-test-hotkeys', (_e, enabled: boolean) => {
+    saveConfig({ testHotkeysEnabled: enabled });
+    applyTestHotkeys();
     return { ok: true };
   });
 
@@ -956,441 +728,6 @@ app.whenReady().then(async () => {
   ipcMain.handle('media:remove', (_e, id: string) => removeLocalMediaItem(id));
   ipcMain.handle('media:get-server-info', () => mediaServerInfo ?? { port: 0, baseUrl: '' });
 
-  // ----- OBS control -----
-  ipcMain.handle('obs:get-status', () => obsClient.getObsStatus());
-
-  ipcMain.handle('obs:connect', async (_e, url: string, password: string) => {
-    saveConfig({ obsUrl: url, obsPassword: password });
-    try {
-      await obsClient.connectObs(url, password);
-      return { ok: true };
-    } catch (err: any) {
-      // code (2026-10-16) — obs-websocket-js throws OBSWebSocketError with a
-      // real numeric `code`, straight from the WebSocket close event (or -1
-      // for "never got that far" cases like a bad subprotocol). 4009 is
-      // obs-websocket's own documented AuthenticationFailed close code — the
-      // one error worth telling apart from a generic "couldn't connect" so
-      // the renderer can point someone straight at the password field
-      // instead of a vague failure. See ObsControlPage.tsx's friendlyObsError.
-      return { ok: false, error: err?.message || 'Failed to connect to OBS', code: typeof err?.code === 'number' ? err.code : undefined };
-    }
-  });
-
-  ipcMain.handle('obs:disconnect', () => obsClient.disconnectObs());
-
-  ipcMain.handle('obs:switch-scene', async (_e, sceneName: string) => {
-    try {
-      await obsClient.switchScene(sceneName);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to switch scene' };
-    }
-  });
-
-  ipcMain.handle('obs:get-scene-items', (_e, sceneName: string) => obsClient.getSceneItems(sceneName));
-
-  ipcMain.handle('obs:toggle-source', async (_e, sceneName: string, sceneItemId: number | string, enabled: boolean) => {
-    try {
-      await obsClient.setSceneItemEnabled(sceneName, sceneItemId, enabled);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to toggle source' };
-    }
-  });
-
-  // Stream/record controls (2026-10-15) — each just fires the OBS request;
-  // the real resulting streaming/recording state comes back through the
-  // normal obs-status-update push (StreamStateChanged/RecordStateChanged),
-  // same as every other OBS state change already does.
-  ipcMain.handle('obs:start-stream', async () => {
-    try { await obsClient.startStream(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to start streaming' }; }
-  });
-  ipcMain.handle('obs:stop-stream', async () => {
-    try { await obsClient.stopStream(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to stop streaming' }; }
-  });
-  ipcMain.handle('obs:start-record', async () => {
-    try { await obsClient.startRecord(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to start recording' }; }
-  });
-  ipcMain.handle('obs:stop-record', async () => {
-    try { await obsClient.stopRecord(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to stop recording' }; }
-  });
-
-  // ----- Obzidian control (2026-11-08) ----- same shape as OBS's own
-  // block above — it speaks the identical real obs-websocket v5 protocol
-  // (see electron/obzidian-client.ts), just over its own separate
-  // connection/config fields so a streamer can configure OBS and Obzidian
-  // independently (even though in practice only one would be running).
-  ipcMain.handle('obzidian:get-status', () => obzidianClient.getObzidianStatus());
-
-  ipcMain.handle('obzidian:connect', async (_e, url: string, password: string) => {
-    saveConfig({ obzidianUrl: url, obzidianPassword: password });
-    try {
-      await obzidianClient.connectObzidian(url, password);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to connect to Obzidian', code: typeof err?.code === 'number' ? err.code : undefined };
-    }
-  });
-
-  ipcMain.handle('obzidian:disconnect', () => obzidianClient.disconnectObzidian());
-
-  ipcMain.handle('obzidian:switch-scene', async (_e, sceneName: string) => {
-    try {
-      await obzidianClient.obzidianSwitchScene(sceneName);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to switch scene' };
-    }
-  });
-
-  ipcMain.handle('obzidian:get-scene-items', (_e, sceneName: string) => obzidianClient.obzidianGetSceneItems(sceneName));
-
-  ipcMain.handle('obzidian:toggle-source', async (_e, sceneName: string, sceneItemId: number | string, enabled: boolean) => {
-    try {
-      await obzidianClient.obzidianSetSceneItemEnabled(sceneName, sceneItemId, enabled);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to toggle source' };
-    }
-  });
-
-  ipcMain.handle('obzidian:start-stream', async () => {
-    try { await obzidianClient.obzidianStartStream(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to start streaming' }; }
-  });
-  ipcMain.handle('obzidian:stop-stream', async () => {
-    try { await obzidianClient.obzidianStopStream(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to stop streaming' }; }
-  });
-  ipcMain.handle('obzidian:start-record', async () => {
-    try { await obzidianClient.obzidianStartRecord(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to start recording' }; }
-  });
-  ipcMain.handle('obzidian:stop-record', async () => {
-    try { await obzidianClient.obzidianStopRecord(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to stop recording' }; }
-  });
-
-  // ----- Meld Studio control (2026-10-25) -----
-  ipcMain.handle('meld:get-status', () => meldClient.getMeldStatus());
-
-  ipcMain.handle('meld:connect', async (_e, url: string) => {
-    saveConfig({ meldUrl: url });
-    try {
-      await meldClient.connectMeld(url);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || "Couldn't reach Meld Studio" };
-    }
-  });
-
-  ipcMain.handle('meld:disconnect', () => meldClient.disconnectMeld());
-
-  ipcMain.handle('meld:switch-scene', async (_e, sceneId: string) => {
-    try { await meldClient.switchScene(sceneId); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to switch scene' }; }
-  });
-
-  ipcMain.handle('meld:toggle-layer', async (_e, sceneId: string, layerId: string) => {
-    try { await meldClient.toggleLayer(sceneId, layerId); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to toggle layer' }; }
-  });
-
-  ipcMain.handle('meld:set-layer-visible', async (_e, layerId: string, visible: boolean) => {
-    try { await meldClient.setLayerVisible(layerId, visible); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to set layer visibility' }; }
-  });
-
-  ipcMain.handle('meld:start-stream', async () => {
-    try { await meldClient.startStream(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to start streaming' }; }
-  });
-  ipcMain.handle('meld:stop-stream', async () => {
-    try { await meldClient.stopStream(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to stop streaming' }; }
-  });
-  ipcMain.handle('meld:start-record', async () => {
-    try { await meldClient.startRecord(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to start recording' }; }
-  });
-  ipcMain.handle('meld:stop-record', async () => {
-    try { await meldClient.stopRecord(); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to stop recording' }; }
-  });
-
-  // ----- Lights -----
-  // reportLightDevicesNow — tells the website what lights exist right now,
-  // so Pulse Engine's own "Set Light State" action can offer a real device
-  // picker (same reasoning/shape as the OBS scene report above). Called
-  // after every add/remove/rename, and once at startup below — best-effort,
-  // a failure here just means the website's picker stays stale a bit
-  // longer, never worth surfacing to the user.
-  function reportLightDevicesNow(): void {
-    const apiKey = loadConfig().apiKey;
-    if (!apiKey) return;
-    reportLightDevices(apiKey, lights.listDeviceConfigs().map((d) => ({ id: d.id, name: d.name }))).catch(() => {});
-  }
-
-  // reportLightScenesNow/reportLightReactionsNow (2026-10-21) — same
-  // reasoning as reportLightDevicesNow right above, for the website's own
-  // "Set Light Scene"/"Fire a Light Reaction" action pickers.
-  function reportLightScenesNow(): void {
-    const apiKey = loadConfig().apiKey;
-    if (!apiKey) return;
-    reportLightScenes(apiKey, lightScenes.listScenes().map((s) => ({ id: s.id, name: s.name }))).catch(() => {});
-  }
-  function reportLightReactionsNow(): void {
-    const apiKey = loadConfig().apiKey;
-    if (!apiKey) return;
-    reportLightReactions(apiKey, lightReactions.listReactions().map((r) => ({ id: r.id, name: r.name }))).catch(() => {});
-  }
-
-  ipcMain.handle('lights:list-devices', () => lights.listDeviceConfigs());
-  ipcMain.handle('lights:list-live-states', () => lights.listLiveStates());
-  ipcMain.handle('lights:add-wled', async (_e, ip: string, name?: string) => {
-    const res = await lights.addWledDevice(ip, name);
-    if (res.ok) reportLightDevicesNow();
-    return res;
-  });
-  // 2026-10-16 — "a nice interface and way to actually search for devices
-  // connected to the network." progressEvent lets the renderer show a real
-  // "scanned 120/254…" readout instead of a blind spinner for the duration
-  // of a sweep (webContents.send, not the handler's own return value, since
-  // the scan is one long-running call with incremental progress).
-  ipcMain.handle('lights:discover-wled', (e) =>
-    lights.discoverWledOnNetwork((scanned, total) => e.sender.send('lights:discover-wled-progress', { scanned, total }))
-  );
-  ipcMain.handle('lights:add-elgato', async (_e, ip: string, name?: string) => {
-    const res = await lights.addElgatoDevice(ip, name);
-    if (res.ok) reportLightDevicesNow();
-    return res;
-  });
-  ipcMain.handle('lights:discover-elgato', (e) =>
-    lights.discoverElgatoOnNetwork((scanned, total) => e.sender.send('lights:discover-elgato-progress', { scanned, total }))
-  );
-  ipcMain.handle('lights:discover-govee', () => lights.discoverGoveeOnNetwork());
-  ipcMain.handle('lights:add-govee', (_e, ip: string, name: string | undefined, sku: string | undefined) => {
-    const res = lights.addGoveeDevice(ip, name, sku);
-    if (res.ok) reportLightDevicesNow();
-    return res;
-  });
-  ipcMain.handle('lights:discover-magichome', () => lights.discoverMagicHomeOnNetwork());
-  ipcMain.handle('lights:add-magichome', async (_e, ip: string, name?: string) => {
-    const res = await lights.addMagicHomeDevice(ip, name);
-    if (res.ok) reportLightDevicesNow();
-    return res;
-  });
-  ipcMain.handle('lights:discover-hue-bridges', () => lights.discoverHueBridges());
-  ipcMain.handle('lights:pair-hue-bridge', (_e, ip: string) => lights.pairHueBridge(ip));
-  ipcMain.handle('lights:list-paired-hue-bridges', () => lights.listPairedHueBridges());
-  ipcMain.handle('lights:list-hue-bridge-lights', async (_e, bridgeIp: string) => {
-    try { return { ok: true, lights: await lights.listHueBridgeLights(bridgeIp) }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to load lights from that bridge', lights: [] }; }
-  });
-  ipcMain.handle('lights:add-hue-light', (_e, bridgeIp: string, hueLightId: string, name: string) => {
-    try {
-      const device = lights.addHueLightDevice(bridgeIp, hueLightId, name);
-      reportLightDevicesNow();
-      return { ok: true, device };
-    } catch (err: any) { return { ok: false, error: err?.message || 'Failed to add that light' }; }
-  });
-  ipcMain.handle('lights:remove-device', (_e, id: string) => { lights.removeDevice(id); reportLightDevicesNow(); });
-  ipcMain.handle('lights:rename-device', (_e, id: string, name: string) => { lights.renameDevice(id, name); reportLightDevicesNow(); });
-  ipcMain.handle('lights:set-state', async (_e, target: string, patch: { on?: boolean; brightness?: number; color?: string }) => {
-    try { await lights.setDeviceState(target, patch); return { ok: true }; }
-    catch (err: any) { return { ok: false, error: err?.message || 'Failed to update light' }; }
-  });
-
-  // ----- Light Scenes (2026-10-18) — see electron/light-scenes.ts -----
-  ipcMain.handle('lights:list-scenes', () => lightScenes.listScenes());
-  ipcMain.handle('lights:get-active-scene-id', () => lightScenes.getActiveSceneId());
-  ipcMain.handle('lights:save-scene', (_e, scene) => { const s = lightScenes.saveScene(scene); reportLightScenesNow(); return s; });
-  ipcMain.handle('lights:delete-scene', (_e, id: string) => { lightScenes.deleteScene(id); reportLightScenesNow(); });
-  ipcMain.handle('lights:set-active-scene', (_e, id: string) => lightScenes.setActiveScene(id));
-
-  // ----- Light Reactions (2026-10-18) — see electron/light-reactions.ts -----
-  ipcMain.handle('lights:list-reactions', () => lightReactions.listReactions());
-  ipcMain.handle('lights:save-reaction', (_e, reaction) => { const r = lightReactions.saveReaction(reaction); reportLightReactionsNow(); return r; });
-  ipcMain.handle('lights:delete-reaction', (_e, id: string) => { lightReactions.deleteReaction(id); reportLightReactionsNow(); });
-  ipcMain.handle('lights:fire-reaction', (_e, id: string) => lightReactions.fireReaction(id));
-  ipcMain.handle('lights:stop-reaction', (_e, id: string) => lightReactions.stopReaction(id));
-  ipcMain.handle('lights:list-running-reactions', () => lightReactions.listRunningReactionIds());
-
-  // ----- Voice Commands -----
-  // See electron/voice-window.ts (the hidden listener window lifecycle,
-  // mic capture only) and electron/voiceCommands.ts (the real Vosk
-  // recognition engine, which runs in THIS process). The window is only
-  // ever created while enabled=true — turning this off fully tears it down,
-  // not just pausing it.
-  registerVoiceIpc();
-  ipcMain.handle('voice:get-settings', () => {
-    const cfg = loadConfig();
-    return {
-      enabled: cfg.voiceEnabled, inputDeviceId: cfg.voiceInputDeviceId,
-      strictVocabulary: cfg.voiceStrictVocabulary,
-      recognitionWords: cfg.voiceRecognitionWords, liveCaptionsEnabled: cfg.voiceLiveCaptionsEnabled,
-      captionsModel: cfg.voiceCaptionsModel,
-    };
-  });
-  ipcMain.handle('voice:set-enabled', (_e, enabled: boolean) => setVoiceEnabled(enabled));
-  ipcMain.handle('voice:set-input-device', (_e, deviceId: string | null) => {
-    saveConfig({ voiceInputDeviceId: deviceId });
-    if (isVoiceListening()) setVoiceInputDevice(deviceId);
-    return { ok: true };
-  });
-  ipcMain.handle('voice:set-strict-vocabulary', (_e, strict: boolean) => {
-    saveConfig({ voiceStrictVocabulary: strict });
-    invalidateRecognizer();
-    return { ok: true };
-  });
-  ipcMain.handle('voice:set-recognition-words', (_e, words: string[]) => {
-    saveConfig({ voiceRecognitionWords: words });
-    invalidateRecognizer();
-    return { ok: true };
-  });
-  ipcMain.handle('voice:set-live-captions-enabled', (_e, enabled: boolean) => {
-    saveConfig({ voiceLiveCaptionsEnabled: enabled });
-    setWhisperCaptionsEnabled(enabled);
-    return { ok: true };
-  });
-  ipcMain.handle('voice:is-model-ready', () => isModelReady());
-  ipcMain.handle('voice:download-model', async (e) => {
-    try {
-      await ensureModelDownloaded((pct) => e.sender.send('voice:download-progress', pct));
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || String(err) };
-    }
-  });
-  // ----- Live Captions model (whisper.cpp, separate from Voice Commands'
-  // own Vosk model above — see electron/whisperCaptions.ts) -----
-  ipcMain.handle('voice:set-captions-model', (_e, key: WhisperModelKey) => {
-    saveConfig({ voiceCaptionsModel: key });
-    configureWhisperCaptions(key);
-    return { ok: true };
-  });
-  ipcMain.handle('voice:is-whisper-model-ready', (_e, key: WhisperModelKey) => isWhisperModelReady(key));
-  ipcMain.handle('voice:download-whisper-model', async (e, key: WhisperModelKey) => {
-    try {
-      await downloadWhisperModel(key, (pct) => e.sender.send('voice:download-whisper-progress', pct));
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || String(err) };
-    }
-  });
-  ipcMain.handle('voice:get-heard-log', () => getHeardLog());
-  ipcMain.handle('voice:get-live-partial', () => getLivePartialText());
-  ipcMain.handle('voice:get-phrases', () => getCachedPhrases());
-
-  // Live model comparison monitor (2026-11-06, direct request: "I want to
-  // see the live monitor... able to actively test without pressing some
-  // stupid button") — once switched on, every real spoken utterance runs
-  // through BOTH whisper.cpp caption models continuously; the renderer
-  // polls getCompareLog() the same way it already polls getHeardLog()/
-  // getLivePartial() for Voice Commands' own live monitor. Needs the mic
-  // actually flowing (electron/voice-window.ts), which otherwise only
-  // happens while Voice Commands itself is on — so turning this on starts
-  // listening if it wasn't already running, and turning it off only stops
-  // listening if Voice Commands itself isn't also relying on it.
-  ipcMain.handle('voice:set-compare-mode', (_e, enabled: boolean) => {
-    if (enabled) {
-      const missing = (['base', 'small'] as WhisperModelKey[]).filter((k) => !isWhisperModelReady(k));
-      if (missing.length) return { ok: false, error: 'missing-models', missing };
-    }
-    setCompareModeEnabled(enabled);
-    const shouldListen = enabled || loadConfig().voiceEnabled;
-    if (shouldListen && !isVoiceListening()) startVoiceListening(loadConfig().voiceInputDeviceId);
-    else if (!shouldListen && isVoiceListening()) stopVoiceListening();
-    return { ok: true };
-  });
-  ipcMain.handle('voice:get-compare-log', () => getCompareLog());
-
-  // ----- Pulse Engine -----
-  // Thin passthroughs to electron/api.ts — see that file's own comment on
-  // why rule CRUD (unlike every widget config) has to go through the
-  // website's API rather than straight to Supabase. Each handler resolves
-  // the current apiKey itself (not captured once at startup) so this still
-  // works correctly if someone reconnects with a different account without
-  // restarting the app.
-  function requireApiKey(): string {
-    const key = loadConfig().apiKey;
-    if (!key) throw new Error('Not connected — add your API key on the Home tab first');
-    return key;
-  }
-  ipcMain.handle('pulse:list', () => listPulseRules(requireApiKey()));
-  ipcMain.handle('pulse:create', (_e, body) => createPulseRule(requireApiKey(), body));
-  ipcMain.handle('pulse:update', (_e, id: string, body) => updatePulseRule(requireApiKey(), id, body));
-  ipcMain.handle('pulse:delete', (_e, id: string) => deletePulseRule(requireApiKey(), id));
-
-  ipcMain.handle('pulse:jobs-list', () => listPulseJobs(requireApiKey()));
-  ipcMain.handle('pulse:jobs-skip', (_e, id: string) => skipPulseJob(requireApiKey(), id));
-  ipcMain.handle('pulse:jobs-cancel', (_e, id: string) => cancelPulseJob(requireApiKey(), id));
-
-  // Trigger/action picker lookups — see electron/api.ts's own comment.
-  ipcMain.handle('pulse:kick-rewards', () => getKickRewards(requireApiKey()));
-  ipcMain.handle('pulse:twitch-rewards', () => getTwitchRewards(requireApiKey()));
-  ipcMain.handle('pulse:points-rewards', () => getPointsRewards(requireApiKey()));
-  ipcMain.handle('pulse:counters', () => getCounters(requireApiKey()));
-  ipcMain.handle('pulse:tts-voices', () => getTtsVoices(requireApiKey()));
-  ipcMain.handle('pulse:search-categories', (_e, platform: 'kick' | 'twitch', query: string) => searchStreamCategories(requireApiKey(), platform, query));
-  ipcMain.handle('pulse:run-action', (_e, action: Record<string, unknown>) => runPulseAction(requireApiKey(), action));
-
-  // Stream Info Presets (2026-10-28) — real server-backed presets, see
-  // electron/api.ts's own header for why this replaced the old
-  // localStorage-only, one-platform-per-preset version.
-  ipcMain.handle('stream-info:list-presets', () => listStreamInfoPresets(requireApiKey()));
-  ipcMain.handle('stream-info:create-preset', (_e, body) => createStreamInfoPreset(requireApiKey(), body));
-  ipcMain.handle('stream-info:delete-preset', (_e, id: string) => deleteStreamInfoPreset(requireApiKey(), id));
-  ipcMain.handle('stream-info:apply-preset', (_e, id: string) => applyStreamInfoPreset(requireApiKey(), id));
-
-  // ----- Chat Bot (2026-10-18, native rebuild) -----
-  ipcMain.handle('chatbot:commands-list', () => listCommands(requireApiKey()));
-  ipcMain.handle('chatbot:commands-create', (_e, body) => createCommand(requireApiKey(), body));
-  ipcMain.handle('chatbot:commands-update', (_e, id: string, body) => updateCommand(requireApiKey(), id, body));
-  ipcMain.handle('chatbot:commands-delete', (_e, id: string) => deleteCommand(requireApiKey(), id));
-  ipcMain.handle('chatbot:commands-test-send', (_e, body) => testSendCommand(requireApiKey(), body));
-
-  ipcMain.handle('chatbot:counters-list', () => listCountersFull(requireApiKey()));
-  ipcMain.handle('chatbot:counters-create', (_e, name: string, value?: number) => createCounter(requireApiKey(), name, value));
-  ipcMain.handle('chatbot:counters-adjust', (_e, name: string, patch) => adjustCounter(requireApiKey(), name, patch));
-  ipcMain.handle('chatbot:counters-delete', (_e, name: string) => deleteCounter(requireApiKey(), name));
-
-  ipcMain.handle('chatbot:spam-filter-get', () => getSpamFilter(requireApiKey()));
-  ipcMain.handle('chatbot:spam-filter-save', (_e, enabled: boolean, config) => saveSpamFilter(requireApiKey(), enabled, config));
-  ipcMain.handle('chatbot:settings-get', () => getChatbotSettings(requireApiKey()));
-  ipcMain.handle('chatbot:settings-save', (_e, body) => saveChatbotSettings(requireApiKey(), body));
-
-  // ----- Chat Alerts (2026-10-18, native rebuild) -----
-  ipcMain.handle('chat-alerts:test-send', (_e, body) => testSendChatAlert(requireApiKey(), body));
-  ipcMain.handle('chat-alerts:test-send-level-up', () => testSendLevelUp(requireApiKey()));
-
-  // ----- Moderation (2026-10-18, native rebuild) -----
-  ipcMain.handle('moderation:pending', () => getModerationPending(requireApiKey()));
-  ipcMain.handle('moderation:resolve-song-request', (_e, id: string, status) => resolveSongRequest(requireApiKey(), id, status));
-  ipcMain.handle('moderation:resolve-redemption', (_e, id: string, status) => resolveRedemption(requireApiKey(), id, status));
-  ipcMain.handle('moderation:approve-donation', (_e, id: string) => approveDonation(requireApiKey(), id));
-  ipcMain.handle('moderation:dismiss-donation', (_e, id: string) => dismissDonation(requireApiKey(), id));
-  ipcMain.handle('moderation:action', (_e, kind, body) => moderationAction(requireApiKey(), kind, body));
-  // Delete-message icon (2026-11-13) on the Dashboard's Live Chat feed —
-  // messageId strips this app's own 'tw-' prefix for Twitch first (see
-  // chat-feed.ts/handleWsMessage — Kick's own message_id already arrives
-  // unprefixed, so there's nothing to strip on that side).
-  ipcMain.handle('moderation:delete-message', async (_e, platform: 'kick' | 'twitch', messageId: string) => {
-    try {
-      const realId = platform === 'twitch' ? messageId.replace(/^tw-/, '') : messageId;
-      await deleteChatMessage(requireApiKey(), platform, realId);
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to delete message' };
-    }
-  });
-  ipcMain.handle('moderation:get-chat-settings', () => getChatSettings(requireApiKey()));
-  ipcMain.handle('moderation:set-chat-mode', (_e, body) => setChatMode(requireApiKey(), body));
-
   // Live Chat & Event Feed (2026-10-19) — get-recent answers the page's own
   // mount-time fetch (so opening the page late still shows recent history,
   // not just whatever arrives from that point on); live updates arrive via
@@ -1440,21 +777,6 @@ app.whenReady().then(async () => {
     return slug ? getKickEmotes(slug) : Promise.resolve({ channelEmotes: [], globalEmotes: [], emojis: [] });
   });
   ipcMain.handle('chat-feed:get-twitch-emotes', () => getTwitchEmotes(requireApiKey()));
-
-  // Community Bans (2026-10-20, native desktop page).
-  ipcMain.handle('community-bans:list', () => getCommunityBanList(requireApiKey()));
-  ipcMain.handle('community-bans:apply', (_e, opts) => applyCommunityBans(requireApiKey(), opts));
-  ipcMain.handle('community-bans:unban', (_e, entryId: string) => unbanCommunityBanEntry(requireApiKey(), entryId));
-  ipcMain.handle('community-bans:unban-all', () => unbanAllCommunityBans(requireApiKey()));
-  ipcMain.handle('community-bans:get-settings', () => getCommunityBanSettings(requireApiKey()));
-  ipcMain.handle('community-bans:set-settings', (_e, patch: { minThreatLevelToWarn?: number; applyMinDistinctBans?: number }) => setCommunityBanSettings(requireApiKey(), patch));
-  ipcMain.handle('community-bans:get-flags', () => getViewerFlags(requireApiKey()));
-  ipcMain.handle('community-bans:add-flag', (_e, body) => addViewerFlag(requireApiKey(), body));
-  ipcMain.handle('community-bans:remove-flag', (_e, id: string) => removeViewerFlag(requireApiKey(), id));
-  ipcMain.handle('community-bans:get-squads', () => getBanSquads(requireApiKey()));
-  ipcMain.handle('community-bans:create-squad', (_e, name: string) => createBanSquad(requireApiKey(), name));
-  ipcMain.handle('community-bans:join-squad', (_e, code: string) => joinBanSquad(requireApiKey(), code));
-  ipcMain.handle('community-bans:leave-squad', (_e, squadId: string) => leaveBanSquad(requireApiKey(), squadId));
 
   // ----- Connections (2026-10-22, native rebuild — direct feedback: "I want
   // the settings and connections page on the desktop app to be actually on
@@ -1508,11 +830,6 @@ app.whenReady().then(async () => {
   ipcMain.handle('connections:kick-web-session-status', () => getKickWebSessionStatus());
   ipcMain.handle('connections:kick-web-login', () => openKickWebLogin());
 
-  // !clip / kick_clip_create settings (2026-10-29) — same route the
-  // website's ClipSettings.tsx calls.
-  ipcMain.handle('clip-settings:get', () => getClipSettings(requireApiKey()));
-  ipcMain.handle('clip-settings:set', (_e, settings) => setClipSettings(requireApiKey(), settings));
-
   ipcMain.handle('connections:bot-status', () => getBotIdentityStatus(requireApiKey()));
   ipcMain.handle('connections:bot-connect', async (_e, platform: 'kick' | 'twitch') => {
     try {
@@ -1538,9 +855,6 @@ app.whenReady().then(async () => {
   });
 
   // ----- Settings (2026-10-22, native rebuild) -----
-  ipcMain.handle('settings:discord-get', () => getDiscordSettings(requireApiKey()));
-  ipcMain.handle('settings:discord-save', (_e, body: { webhookUrl: string; enabled: boolean }) => saveDiscordSettings(requireApiKey(), body));
-  ipcMain.handle('settings:discord-test', (_e, webhookUrl: string) => testDiscordWebhook(requireApiKey(), webhookUrl));
   ipcMain.handle('settings:delete-account', async () => {
     const result = await deleteAccount(requireApiKey());
     if (result.ok) {
@@ -1562,7 +876,11 @@ app.whenReady().then(async () => {
   // KICKPULSE_API_BASE every other call here respects.
   ipcMain.handle('chat-feed:get-kick-subscriber-badges', (_e, slug: string) => getKickSubscriberBadges(slug));
 
-  ipcMain.handle('open-external', (_e, url: string) => shell.openExternal(url));
+  // Web links only — openExternal will otherwise happily launch file: paths
+  // and any program registered for a custom link type.
+  ipcMain.handle('open-external', async (_e, url: string) => {
+    if (/^https?:\/\//i.test(url)) await shell.openExternal(url);
+  });
 
   // Webview guest preload (2026-10-18) — see electron/webview-preload.ts's
   // own header. Compiles alongside main.ts/preload.ts to the same output
@@ -1590,24 +908,9 @@ app.whenReady().then(async () => {
 
   const existing = loadConfig();
   if (existing.apiKey) connectAccount(existing.apiKey);
-  if (existing.obsUrl) {
-    obsClient.connectObs(existing.obsUrl, existing.obsPassword).catch(() => {
-      // OBS likely just isn't running yet — surfaced as a disconnected
-      // status on the OBS Control page, not a startup failure.
-    });
-  }
-  if (existing.meldUrl) {
-    meldClient.connectMeld(existing.meldUrl).catch(() => {
-      // Same reasoning as the OBS auto-reconnect above — Meld likely just
-      // isn't running yet.
-    });
-  }
-  // Report whatever lights are already configured so Pulse Engine's device
-  // picker is populated immediately on launch, not just after the next add/
-  // remove/rename (same reasoning as the OBS scene report on connect above).
-  reportLightDevicesNow();
-  reportLightScenesNow();
-  reportLightReactionsNow();
+  autoConnectBroadcast();
+  // So Pulse Engine's pickers are filled right after launch.
+  reportLights();
   // Re-report periodically too, not just on boot/mutation — the website's
   // own cache of this (lib/lightDevices.js etc.) deliberately goes stale
   // after 10 minutes with no report (quitting the app should make its
@@ -1617,24 +920,22 @@ app.whenReady().then(async () => {
   // the website "doesn't recognize" scenes/reactions that had genuinely been
   // reported hours earlier. Comfortably under the 10-minute expiry so an
   // open app never goes quiet long enough to trip it.
-  setInterval(() => {
-    reportLightDevicesNow();
-    reportLightScenesNow();
-    reportLightReactionsNow();
+  reportEverything = () => {
+    reportLights();
     reportVoiceEnabledNow();
-  }, 4 * 60 * 1000);
+    reportBroadcast();
+  };
+  setInterval(reportEverything, 4 * 60 * 1000);
+  // A scene or jumpscare edited on the website mid-stream reaches this app
+  // without a restart. (An unknown scene is also fetched on demand, see
+  // scenes.play.)
+  setInterval(refreshRemoteConfig, 5 * 60 * 1000);
   // Apply whichever Light Scene is the current baseline the moment the app
   // opens — "They should be able to set a default for their lights that
   // gets sent out when the app opens" (direct request). A no-op if nothing's
   // been set as active yet.
-  lightScenes.applyActiveScene().catch(() => {});
-  // Voice Commands — resume listening if it was already turned on last
-  // session (persisted in config.json, same as every other on/off setting
-  // this app remembers across restarts).
-  if (loadConfig().voiceEnabled && isModelReady()) {
-    startVoiceListening(loadConfig().voiceInputDeviceId);
-  }
-  reportVoiceEnabledNow();
+  lightScenes.applyActiveScene().catch(() => {}).then(() => lights.findMovedLights()).catch(() => {});
+  resumeVoice();
 });
 
 app.on('before-quit', () => {
@@ -1642,17 +943,15 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  // mainWindow's own 'close' handler normally hides it instead of letting
-  // it actually close, so in practice this only fires if every window gets
-  // destroyed some other way (or background mode is turned off) — kept as
-  // a safety net so the app can't end up with no windows and no way to quit.
+  // A safety net only — mainWindow's own 'close' handler decides between
+  // hiding to the tray and quitting.
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   wsHandle?.close();
-  obsClient.disconnectObs().catch(() => {});
-  meldClient.disconnectMeld().catch(() => {});
+  twitchIrcHandle?.close();
+  disconnectBroadcast();
   destroyTray();
 });

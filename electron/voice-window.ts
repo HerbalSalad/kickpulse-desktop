@@ -52,7 +52,7 @@ export function startVoiceListening(preferredInputDeviceId: string | null): void
     win.loadFile(path.join(__dirname, '../dist/voice.html'));
   }
 
-  win.webContents.on('console-message', (_e, _level, message) => {
+  win.webContents.on('console-message', ({ message }) => {
     console.log('[voice console]', message);
   });
 
