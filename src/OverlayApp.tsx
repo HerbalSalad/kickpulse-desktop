@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import ScenesOverlay from './ScenesOverlay';
+import ChatOverlay from './ChatOverlay';
 
 interface JumpscarePayload {
   mediaUrl: string;
@@ -14,6 +15,8 @@ const VIDEO_EXT = /\.(mp4|webm|mov)(\?|$)/i;
 export default function OverlayApp() {
   const [active, setActive] = useState<JumpscarePayload | null>(null);
   const [highlightMs, setHighlightMs] = useState<number | null>(null);
+  // Changing this starts the Scenes layer over: nothing playing, empty queue.
+  const [scenesRun, setScenesRun] = useState(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -27,6 +30,13 @@ export default function OverlayApp() {
       timerRef.current = setTimeout(() => setActive(null), ms);
     });
   }, []);
+
+  // Jumpscares and Scenes were switched off.
+  useEffect(() => window.kickpulseOverlay.onStopEffects(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    setActive(null);
+    setScenesRun((n) => n + 1);
+  }), []);
 
   // "Highlight This Screen" (Overlay settings page) — a plain visual flash
   // with no media/audio of its own, so someone with several monitors can
@@ -76,7 +86,8 @@ export default function OverlayApp() {
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'transparent' }}>
       <audio ref={presetAudioRef} style={{ display: 'none' }} />
-      <ScenesOverlay />
+      <ScenesOverlay key={scenesRun} />
+      <ChatOverlay />
       {highlightMs != null && (
         <div
           style={{
@@ -97,7 +108,7 @@ export default function OverlayApp() {
             KickPulse Overlay
           </div>
           <div style={{ fontSize: 20, fontWeight: 500, color: '#ede9fe', textShadow: '0 2px 10px rgba(0,0,0,0.6)', fontFamily: 'system-ui, sans-serif' }}>
-            This screen is where jumpscares and scenes will appear
+            This is the screen the overlay uses
           </div>
         </div>
       )}

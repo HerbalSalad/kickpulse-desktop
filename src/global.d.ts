@@ -71,6 +71,9 @@ declare global {
     obzidianPassword: string;
     broadcastAutoConnect: { obs: boolean; obzidian: boolean; meld: boolean };
     testHotkeysEnabled: boolean;
+    overlayEnabled: boolean;
+    overlaySound: boolean;
+    overlayChat: ChatOverlayOptions;
     overlayDisplayId: number | null;
     minimizeToTrayOnClose: boolean;
     trayHintShown: boolean;
@@ -226,6 +229,16 @@ declare global {
   // included youtube/tiktok via main.ts's real pushChatMessage calls for
   // both; this ambient type just hadn't caught up).
   type FeedPlatform = 'kick' | 'twitch' | 'youtube' | 'tiktok';
+  // Chat over the game, see electron/overlay-chat.ts.
+  interface ChatOverlayOptions {
+    enabled: boolean;
+    position: 'bottom' | 'top' | 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+    size: number;
+    lines: number;
+    seconds: number;
+    background: boolean;
+    hideCommands: boolean;
+  }
   interface ChatFeedMessage {
     id: string;
     platform: FeedPlatform;
@@ -346,9 +359,13 @@ declare global {
   interface Window {
     kickpulseOverlay: {
       onPlayJumpscare: (cb: (payload: JumpscarePayload) => void) => void;
-      onPlayScene: (cb: (payload: ScenePlayPayload) => void) => void;
+      onPlayScene: (cb: (payload: ScenePlayPayload) => void) => () => void;
+      onStopEffects: (cb: () => void) => () => void;
       onHighlight: (cb: (payload: { ms: number }) => void) => void;
       onPresetSound: (cb: (payload: { url: string; volume: number }) => void) => void;
+      onChatOptions: (cb: (options: ChatOverlayOptions) => void) => () => void;
+      onChatMessage: (cb: (msg: ChatFeedMessage) => void) => () => void;
+      onChatRemoved: (cb: (id: string | null) => void) => () => void;
     };
     kickpulseDesktop: {
       getConfig: () => Promise<DesktopConfig>;
@@ -375,6 +392,8 @@ declare global {
       overlayGetCurrent: () => Promise<{ configuredId: number | null; current: DisplayOption | null }>;
       overlaySetDisplay: (id: number | null) => Promise<DisplayOption>;
       overlayTestHighlight: () => Promise<IpcResult>;
+      overlayTestChat: () => Promise<IpcResult>;
+      overlaySetOptions: (options: { enabled?: boolean; sound?: boolean; chat?: Partial<ChatOverlayOptions> }) => Promise<IpcResult>;
 
       addMediaFile: () => Promise<LocalMediaItem | null>;
       listMediaFiles: () => Promise<LocalMediaItem[]>;

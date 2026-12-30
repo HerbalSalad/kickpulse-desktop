@@ -78,7 +78,7 @@ export default function ScenesOverlay() {
   const reportMediaEnded = () => { pendingFinishRef.current?.(); };
 
   useEffect(() => {
-    window.kickpulseOverlay.onPlayScene((payload) => {
+    const stopListening = window.kickpulseOverlay.onPlayScene((payload) => {
       // The main process hands us a loosely-typed SceneSummary (see
       // electron/types.ts) — it's the exact JSON the website itself stores,
       // so this cast just asserts the shape this app actually renders.
@@ -86,6 +86,12 @@ export default function ScenesOverlay() {
       queueRef.current.push({ id: `${Date.now()}-${Math.random()}`, scene, payload: payload.tokens });
       drainQueue();
     });
+    return () => {
+      stopListening();
+      queueRef.current = [];
+      pendingFinishRef.current = null;
+      soundRef.current?.pause();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -34,6 +34,7 @@ import type {
 import type { ChatFeedMessage, EventFeedItem } from './chat-feed';
 import type { YoutubeStatus, TiktokStatus, BotStatus, DiscordSettings, ClipSettings } from './api';
 import type { DisplayOption } from './overlay-window';
+import type { ChatOverlayOptions } from './overlay-chat';
 import type { DiscoveredBridge, HueLightInfo, PairResult } from './lights/hue';
 import type { WledDiscoveryResult } from './lights/wled';
 import type { ElgatoDiscoveryResult } from './lights/elgato';
@@ -50,13 +51,23 @@ function listen<T>(channel: string, cb: (value: T) => void): () => void {
   return () => { ipcRenderer.removeListener(channel, handler); };
 }
 
+// Remembered because it's sent as soon as the page has loaded, which can be
+// before the page has started listening.
+let chatOverlayOptions: ChatOverlayOptions | null = null;
+ipcRenderer.on('overlay-chat-options', (_e, options: ChatOverlayOptions) => { chatOverlayOptions = options; });
+
 contextBridge.exposeInMainWorld('kickpulseOverlay', {
+  onChatOptions: (cb: (options: ChatOverlayOptions) => void) => {
+    if (chatOverlayOptions) cb(chatOverlayOptions);
+    return listen('overlay-chat-options', cb);
+  },
+  onChatMessage: (cb: (msg: ChatFeedMessage) => void) => listen('overlay-chat-message', cb),
+  onChatRemoved: (cb: (id: string | null) => void) => listen('overlay-chat-removed', cb),
   onPlayJumpscare: (cb: (payload: JumpscarePayload) => void) => {
     ipcRenderer.on('play-jumpscare', (_e, payload: JumpscarePayload) => cb(payload));
   },
-  onPlayScene: (cb: (payload: ScenePlayPayload) => void) => {
-    ipcRenderer.on('play-scene', (_e, payload: ScenePlayPayload) => cb(payload));
-  },
+  onPlayScene: (cb: (payload: ScenePlayPayload) => void) => listen('play-scene', cb),
+  onStopEffects: (cb: () => void) => listen('overlay-stop-effects', cb),
   onHighlight: (cb: (payload: { ms: number }) => void) => {
     ipcRenderer.on('overlay-highlight', (_e, payload: { ms: number }) => cb(payload));
   },
@@ -124,7 +135,9 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   overlayGetCurrent: (): Promise<{ configuredId: number | null; current: DisplayOption | null }> =>
     ipcRenderer.invoke('overlay:get-current'),
   overlaySetDisplay: (id: number | null): Promise<DisplayOption> => ipcRenderer.invoke('overlay:set-display', id),
+  overlayTestChat: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('overlay:test-chat'),
   overlayTestHighlight: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('overlay:test-highlight'),
+  overlaySetOptions: (options: { enabled?: boolean; sound?: boolean; chat?: Partial<ChatOverlayOptions> }): Promise<{ ok: boolean }> => ipcRenderer.invoke('overlay:set-options', options),
 
   // General-purpose local media library
   addMediaFile: (): Promise<LocalMediaItem | null> => ipcRenderer.invoke('media:add'),

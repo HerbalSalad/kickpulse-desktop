@@ -1,5 +1,7 @@
 // electron/types.ts — shapes shared across main/preload/renderer.
 
+import type { ChatOverlayOptions } from './overlay-chat';
+
 export interface JumpscarePayload {
   mediaUrl: string;
   audioUrl?: string;
@@ -46,6 +48,11 @@ export interface DesktopConfig {
   // Ctrl+Alt+J / Ctrl+Alt+S test shortcuts. Opt-in: they're system-wide, and
   // on many keyboards Ctrl+Alt is AltGr — the key for typing letters like ś.
   testHotkeysEnabled: boolean;
+  // Overlay Display page: whether jumpscares and Scenes play on this PC's
+  // screen at all, and whether they make sound here. Neither affects OBS.
+  overlayEnabled: boolean;
+  overlaySound: boolean;
+  overlayChat: ChatOverlayOptions;
   // Which physical display hosts the always-on overlay window (2026-10-18)
   // — null = always follow whichever display Windows currently calls
   // primary. See electron/overlay-window.ts's own DisplayOption/

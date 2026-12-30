@@ -9,6 +9,7 @@ import { app, safeStorage } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { CHAT_OVERLAY_DEFAULTS } from './overlay-chat';
 import type { DesktopConfig, LocalMediaItem } from './types';
 
 const DEFAULTS: DesktopConfig = {
@@ -23,6 +24,9 @@ const DEFAULTS: DesktopConfig = {
   obzidianPassword: '',
   broadcastAutoConnect: { obs: true, obzidian: false, meld: true },
   testHotkeysEnabled: false,
+  overlayEnabled: true,
+  overlaySound: true,
+  overlayChat: CHAT_OVERLAY_DEFAULTS,
   overlayDisplayId: null,
   minimizeToTrayOnClose: true,
   trayHintShown: false,

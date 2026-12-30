@@ -8,9 +8,11 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, dialog, shell } from 'electron';
 import path from 'node:path';
 import {
-  createOverlayWindow, playJumpscare, playScene,
+  createOverlayWindow, playJumpscare, playScene, setOverlayOptions, showOverlayChat, removeOverlayChat,
   listDisplays, getCurrentDisplay, moveOverlayToDisplay, flashHighlight, watchDisplayChanges,
 } from './overlay-window';
+import { createJumpscareSceneGuard } from './overlay-triggers';
+import { cleanChatOverlay, type ChatOverlayOptions } from './overlay-chat';
 import { loadConfig, saveConfig, addLocalMediaItem, removeLocalMediaItem } from './store';
 import { connectToKickPulse } from './ws-client';
 import type { WsClientHandle } from './ws-client';
@@ -20,7 +22,7 @@ import {
 } from './oauth-login';
 import type { TwitchIrcHandle } from './twitch-irc';
 import {
-  pushChatMessage, removeChatMessage, pushEvent, getRecentChat, getRecentEvents, clearAll as clearChatFeed,
+  pushChatMessage, removeChatMessage, pushEvent, getRecentChat, getRecentEvents, clearAll as clearChatFeed, type ChatFeedMessage,
   summarizeKickEvent, summarizeTwitchEvent, KNOWN_KICK_EVENT_TYPES, KNOWN_TWITCH_EVENT_TYPES,
 } from './chat-feed';
 import { getKickEmotes } from './kick-emotes';
@@ -252,12 +254,23 @@ function setStatus(next: DesktopStatus): void {
   mainWindow?.webContents.send('status-update', currentStatus);
 }
 
+function addChatMessage(msg: ChatFeedMessage): void {
+  pushChatMessage(msg);
+  mainWindow?.webContents.send('chat-feed:message', msg);
+  showOverlayChat(msg);
+}
+
+function clearChat(): void {
+  clearChatFeed();
+  removeOverlayChat(null);
+}
+
 async function connectAccount(apiKey: string): Promise<void> {
   wsHandle?.close();
   wsHandle = null;
   twitchIrcHandle?.close();
   twitchIrcHandle = null;
-  clearChatFeed(); // a new/different account's chat history has no business lingering
+  clearChat(); // a new/different account's chat history has no business lingering
   try {
     const me = await getMe(apiKey);
     setStatus({ connected: true, me });
@@ -280,14 +293,20 @@ async function connectAccount(apiKey: string): Promise<void> {
           id: msg.id, platform: 'twitch' as const, username: msg.username, content: msg.content,
           color: msg.color, badges: msg.badges, createdAt: msg.createdAt, emotesTag: msg.emotesTag,
         };
-        pushChatMessage(chatMsg);
-        mainWindow?.webContents.send('chat-feed:message', chatMsg);
+        addChatMessage(chatMsg);
       });
     }
   } catch (err: any) {
     setStatus({ connected: false, me: null, error: err?.message || 'Failed to connect' });
   }
 }
+
+/** A real jumpscare set to play a Scene, with nobody named as its cause. */
+const jumpscareScene = createJumpscareSceneGuard((sceneId) => {
+  const scene = scenesConfig?.scenes.find((s) => s.id === sceneId);
+  if (scene) playScene({ scene, tokens: {} });
+  else console.warn('[jumpscare] its scene no longer exists', sceneId);
+});
 
 /** Every real-time message this app reacts to, regardless of which Pulse
  *  Engine action (or other trigger) produced it. See ws-client.ts's own
@@ -296,7 +315,8 @@ function handleWsMessage(msg: any): void {
   if (!msg || typeof msg !== 'object') return;
 
   if (msg.type === 'jumpscare_trigger') {
-    fireJumpscare().catch((err) => console.error('[jumpscare] fire failed', err));
+    if (remoteConfig?.mode === 'scenes' && remoteConfig.targetSceneId) jumpscareScene.jumpscare(remoteConfig.targetSceneId);
+    else fireJumpscare().catch((err) => console.error('[jumpscare] fire failed', err));
     return;
   }
 
@@ -320,8 +340,7 @@ function handleWsMessage(msg: any): void {
         badges: msg.payload.badges || [],
         createdAt: msg.payload.createdAt || new Date().toISOString(),
       };
-      pushChatMessage(chatMsg);
-      mainWindow?.webContents.send('chat-feed:message', chatMsg);
+      addChatMessage(chatMsg);
       return;
     }
     // centrifugo.chat.message_deleted (2026-11-12) — the one thing the
@@ -332,6 +351,7 @@ function handleWsMessage(msg: any): void {
     if (msg.event === 'centrifugo.chat.message_deleted' && msg.payload?.id) {
       const id = String(msg.payload.id);
       removeChatMessage(id);
+      removeOverlayChat(id);
       mainWindow?.webContents.send('chat-feed:message-deleted', id);
       return;
     }
@@ -359,8 +379,7 @@ function handleWsMessage(msg: any): void {
         badges: msg.payload.badges || [],
         createdAt: new Date().toISOString(),
       };
-      pushChatMessage(chatMsg);
-      mainWindow?.webContents.send('chat-feed:message', chatMsg);
+      addChatMessage(chatMsg);
       return;
     }
     if (msg.event === 'tiktok.chatMessage' && msg.payload) {
@@ -373,8 +392,7 @@ function handleWsMessage(msg: any): void {
         badges: msg.payload.badges || [],
         createdAt: new Date().toISOString(),
       };
-      pushChatMessage(chatMsg);
-      mainWindow?.webContents.send('chat-feed:message', chatMsg);
+      addChatMessage(chatMsg);
       return;
     }
     if (handleBroadcastEvent(msg.event, msg.payload) || handleLightEvent(msg.event, msg.payload)) return;
@@ -398,6 +416,7 @@ function handleWsMessage(msg: any): void {
     // if asked for a scene it hasn't seen yet — one just made on the website.
     if (msg.event === 'scenes.play' && msg.payload?.sceneId) {
       const { sceneId, username, amount, message, viewers, reward } = msg.payload;
+      jumpscareScene.sceneAskedFor(sceneId);
       const play = () => {
         const scene = scenesConfig?.scenes.find((s) => s.id === sceneId);
         if (scene) playScene({ scene, tokens: { username, amount, message, viewers, reward } });
@@ -538,6 +557,11 @@ function testSceneNow(): void {
   });
 }
 
+function applyOverlayOptions(): void {
+  const { overlayEnabled, overlaySound, overlayChat } = loadConfig();
+  setOverlayOptions({ enabled: overlayEnabled !== false, sound: overlaySound !== false, chat: cleanChatOverlay(overlayChat) });
+}
+
 /** Opt-in (Overlay page) — see testHotkeysEnabled in types.ts for why. */
 function applyTestHotkeys(): void {
   globalShortcut.unregister(TEST_JUMPSCARE_HOTKEY);
@@ -550,6 +574,7 @@ function applyTestHotkeys(): void {
 }
 
 app.whenReady().then(async () => {
+  applyOverlayOptions();
   createOverlayWindow(loadConfig().overlayDisplayId);
   createMainWindow();
   createTray(createMainWindow, () => app.quit());
@@ -614,15 +639,14 @@ app.whenReady().then(async () => {
       wsHandle = me.kickBroadcasterId ? connectToKickPulse(me.kickBroadcasterId, me.username, handleWsMessage) : null;
       twitchIrcHandle?.close();
       twitchIrcHandle = null;
-      clearChatFeed();
+      clearChat();
       if (me.twitchConnected && me.twitchUsername) {
         twitchIrcHandle = connectTwitchIrc(me.twitchUsername, (msg) => {
           const chatMsg = {
             id: msg.id, platform: 'twitch' as const, username: msg.username, content: msg.content,
             color: msg.color, badges: msg.badges, createdAt: msg.createdAt, emotesTag: msg.emotesTag,
           };
-          pushChatMessage(chatMsg);
-          mainWindow?.webContents.send('chat-feed:message', chatMsg);
+          addChatMessage(chatMsg);
         });
       }
       return { ok: true };
@@ -678,7 +702,7 @@ app.whenReady().then(async () => {
     wsHandle = null;
     twitchIrcHandle?.close();
     twitchIrcHandle = null;
-    clearChatFeed();
+    clearChat();
     remoteConfig = null;
     scenesConfig = null;
     saveConfig({ apiKey: null });
@@ -694,6 +718,7 @@ app.whenReady().then(async () => {
   // bundled SAMPLE_SCENE (no account/config needed at all) — the button
   // always does SOMETHING.
   ipcMain.handle('scenes:test', () => {
+    if (loadConfig().overlayEnabled === false) return { ok: false, error: 'The overlay is turned off' };
     testSceneNow();
     return { ok: true };
   });
@@ -707,6 +732,27 @@ app.whenReady().then(async () => {
   ipcMain.handle('overlay:set-display', (_e, id: number | null) => {
     saveConfig({ overlayDisplayId: id });
     return moveOverlayToDisplay(id);
+  });
+  ipcMain.handle('overlay:set-options', (_e, options: { enabled?: boolean; sound?: boolean; chat?: Partial<ChatOverlayOptions> }) => {
+    saveConfig({
+      ...(typeof options?.enabled === 'boolean' ? { overlayEnabled: options.enabled } : {}),
+      ...(typeof options?.sound === 'boolean' ? { overlaySound: options.sound } : {}),
+      ...(options?.chat ? { overlayChat: cleanChatOverlay({ ...loadConfig().overlayChat, ...options.chat }) } : {}),
+    });
+    applyOverlayOptions();
+    return { ok: true };
+  });
+  // Only on the overlay, not in the Dashboard's chat.
+  ipcMain.handle('overlay:test-chat', () => {
+    const lines: [string, string, string][] = [
+      ['NightOwl', '#53fc18', 'this is what chat looks like over your game'],
+      ['PixelPirate', '#38bdf8', 'behind you!!'],
+      ['CouchCoach', '#f59e0b', 'longer messages wrap onto a second line so you can still read all of it without looking away'],
+    ];
+    lines.forEach(([username, color, content], i) => setTimeout(() => showOverlayChat({
+      id: `test-${Date.now()}-${i}`, platform: 'kick', username, content, color, badges: [], createdAt: new Date().toISOString(),
+    }), i * 900));
+    return { ok: true };
   });
   ipcMain.handle('overlay:test-highlight', () => {
     flashHighlight();
@@ -863,7 +909,7 @@ app.whenReady().then(async () => {
       // exists at all now, so there's nothing left to stay connected to.
       wsHandle?.close(); wsHandle = null;
       twitchIrcHandle?.close(); twitchIrcHandle = null;
-      clearChatFeed();
+      clearChat();
       remoteConfig = null;
       scenesConfig = null;
       saveConfig({ apiKey: null });

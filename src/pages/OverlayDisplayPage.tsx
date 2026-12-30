@@ -8,8 +8,8 @@
 // display" and "the monitor OBS/the game is actually on" are two
 // independent things that can easily disagree.
 import { useEffect, useState } from 'react';
-import { Monitor, Sparkles, Clapperboard } from 'lucide-react';
-import { Page, Loading, Section, Button, COLORS, Toggle } from '../components/ui';
+import { Monitor, Sparkles, Clapperboard, MessageSquare } from 'lucide-react';
+import { Page, Loading, Section, Row, Select, Button, COLORS, Toggle } from '../components/ui';
 
 export default function OverlayDisplayPage() {
   const [displays, setDisplays] = useState<DisplayOption[]>([]);
@@ -19,6 +19,9 @@ export default function OverlayDisplayPage() {
   const [flashing, setFlashing] = useState(false);
   const [sceneError, setSceneError] = useState<string | null>(null);
   const [hotkeys, setHotkeys] = useState(false);
+  const [enabled, setEnabled] = useState(true);
+  const [sound, setSound] = useState(true);
+  const [chat, setChat] = useState<ChatOverlayOptions | null>(null);
 
   const refresh = async () => {
     const [list, status] = await Promise.all([
@@ -31,14 +34,35 @@ export default function OverlayDisplayPage() {
   };
 
   useEffect(() => {
-    refresh().finally(() => setLoading(false));
-    window.kickpulseDesktop.getConfig().then((cfg) => setHotkeys(!!cfg.testHotkeysEnabled));
+    const settings = window.kickpulseDesktop.getConfig().then((cfg) => {
+      setHotkeys(!!cfg.testHotkeysEnabled);
+      setEnabled(cfg.overlayEnabled !== false);
+      setSound(cfg.overlaySound !== false);
+      setChat(cfg.overlayChat);
+    });
+    Promise.all([refresh(), settings]).finally(() => setLoading(false));
   }, []);
 
   const pick = async (id: number | null) => {
     const resolved = await window.kickpulseDesktop.overlaySetDisplay(id);
     setConfiguredId(id);
     setCurrent(resolved);
+  };
+
+  const toggleEnabled = async (next: boolean) => {
+    setEnabled(next);
+    setSceneError(null);
+    await window.kickpulseDesktop.overlaySetOptions({ enabled: next });
+  };
+
+  const toggleSound = async (next: boolean) => {
+    setSound(next);
+    await window.kickpulseDesktop.overlaySetOptions({ sound: next });
+  };
+
+  const changeChat = async (patch: Partial<ChatOverlayOptions>) => {
+    setChat((c) => c && { ...c, ...patch });
+    await window.kickpulseDesktop.overlaySetOptions({ chat: patch });
   };
 
   const highlight = async () => {
@@ -69,32 +93,80 @@ export default function OverlayDisplayPage() {
     <Page
       title="Overlay Display"
       icon={<Monitor size={22} color={COLORS.accent} />}
-      subtitle="Choose which monitor shows jumpscares and Scenes. This doesn't affect the widgets in OBS."
+      subtitle="Jumpscares, Scenes and chat on your own screen, over your game. This doesn't change anything in OBS."
     >
-      <Section title="Status">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-          <span style={{ width: 9, height: 9, borderRadius: '50%', background: COLORS.success, boxShadow: `0 0 6px ${COLORS.success}`, flexShrink: 0 }} />
-          <span style={{ fontSize: 13, color: COLORS.text }}>
-            Overlay is active{current ? <> — currently showing on <strong>{current.label}</strong></> : ''}
-          </span>
-        </div>
-        {!current && (
-          <p style={{ fontSize: 12, color: '#f59e0b', margin: '0 0 10px' }}>
-            Couldn't confirm the configured display is actually connected right now — it may have fallen back to your primary monitor.
-          </p>
-        )}
-        <Button onClick={highlight} disabled={flashing}>
-          <Sparkles size={14} />{flashing ? 'Check your monitors…' : 'Highlight This Screen'}
-        </Button>
-        <p style={{ fontSize: 11, color: COLORS.textFaint, marginTop: 8, marginBottom: 0 }}>
-          Flashes a large banner for 4 seconds on the real overlay window, so you can see with your own eyes which
-          physical monitor it's actually on — the only way to be sure, since "Display 1/2/3" doesn't always match
-          how your monitors are physically arranged.
+      <Section title="Jumpscares and Scenes">
+        <Toggle checked={enabled} onChange={toggleEnabled} label="Show jumpscares and Scenes on this PC" />
+        <p style={{ fontSize: 12, color: COLORS.textDim, margin: '8px 0 14px' }}>
+          {enabled
+            ? current
+              ? <>Showing on <strong>{current.label}</strong>.</>
+              : 'Your chosen monitor isn’t connected right now, so this may be on your primary one.'
+            : 'Off. Jumpscares and Scenes don’t show or make sound here. Your OBS browser sources still play as normal.'}
         </p>
+        {enabled && (
+          <>
+            <Toggle checked={sound} onChange={toggleSound} label="Play their sound on this PC" />
+            <p style={{ fontSize: 12, color: COLORS.textDim, margin: '8px 0 0' }}>
+              If the same Scene or jumpscare is also a browser source in OBS, viewers can hear it twice: once from OBS and
+              once through your desktop audio. Turn this off, or mute the browser source in OBS.
+            </p>
+          </>
+        )}
+      </Section>
+
+      {chat && (
+        <Section title="Chat over your game">
+          <Toggle checked={chat.enabled} onChange={(enabled) => changeChat({ enabled })} label="Show chat on my screen, like subtitles" />
+          <p style={{ fontSize: 12, color: COLORS.textDim, margin: '8px 0 14px' }}>
+            Messages appear as they come in and fade away. Only you see them, unless OBS is capturing your whole display.
+          </p>
+          {chat.enabled && (
+            <>
+              <Row label="Position">
+                <Select
+                  value={chat.position} onChange={(position) => changeChat({ position })}
+                  options={[
+                    { value: 'bottom', label: 'Bottom (subtitles)' }, { value: 'top', label: 'Top' },
+                    { value: 'bottom-left', label: 'Bottom left' }, { value: 'bottom-right', label: 'Bottom right' },
+                    { value: 'top-left', label: 'Top left' }, { value: 'top-right', label: 'Top right' },
+                  ]}
+                />
+              </Row>
+              <Row label="Text size">
+                <Select value={String(chat.size)} onChange={(v) => changeChat({ size: Number(v) })} options={choices(SIZES, chat.size, (n) => `${n}px`)} />
+              </Row>
+              <Row label="Messages at once">
+                <Select value={String(chat.lines)} onChange={(v) => changeChat({ lines: Number(v) })} options={choices({ 1: '1', 2: '2', 3: '3', 5: '5', 8: '8' }, chat.lines, String)} />
+              </Row>
+              <Row label="Each one stays for">
+                <Select value={String(chat.seconds)} onChange={(v) => changeChat({ seconds: Number(v) })} options={choices({ 4: '4 seconds', 6: '6 seconds', 8: '8 seconds', 12: '12 seconds', 20: '20 seconds', 30: '30 seconds' }, chat.seconds, (n) => `${n} seconds`)} />
+              </Row>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 10, margin: '12px 0 14px' }}>
+                <Toggle checked={chat.background} onChange={(background) => changeChat({ background })} label="Dark background behind the text" />
+                <Toggle checked={chat.hideCommands} onChange={(hideCommands) => changeChat({ hideCommands })} label="Hide !commands and bots" />
+              </div>
+              <Button onClick={() => window.kickpulseDesktop.overlayTestChat()}>
+                <MessageSquare size={14} /> Show test messages
+              </Button>
+            </>
+          )}
+        </Section>
+      )}
+
+      <Section title="On your screen, on stream, or both?">
+        <p style={{ fontSize: 12, color: COLORS.textDim, margin: 0 }}>
+          Every jumpscare and Scene plays in both places if both are set up.
+        </p>
+        <ul style={{ fontSize: 12, color: COLORS.textDim, margin: '8px 0 0', paddingLeft: 18, lineHeight: 1.7 }}>
+          <li><strong>Only you see it:</strong> leave this on and don’t add the browser source to OBS. Capture your game, not your whole display.</li>
+          <li><strong>Only viewers see it:</strong> add the browser source to OBS and turn this off.</li>
+          <li><strong>Both:</strong> add the browser source, leave this on, and capture your game. With Display Capture the overlay is already in the picture, so skip the browser source or it shows twice.</li>
+        </ul>
       </Section>
 
       <Section title="Test a Scene">
-        <Button onClick={testScene}>
+        <Button onClick={testScene} disabled={!enabled}>
           <Clapperboard size={14} /> Test a Scene Now
         </Button>
         <p style={{ fontSize: 11, color: COLORS.textFaint, marginTop: 8, marginBottom: 0 }}>
@@ -112,6 +184,12 @@ export default function OverlayDisplayPage() {
       </Section>
 
       <Section title="Which screen?">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+          <Button onClick={highlight} disabled={flashing || !(enabled || chat?.enabled)}>
+            <Sparkles size={14} />{flashing ? 'Check your monitors…' : 'Highlight This Screen'}
+          </Button>
+          <span style={{ fontSize: 11, color: COLORS.textFaint }}>Flashes a banner for 4 seconds on the monitor the overlay is using.</span>
+        </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <OptionRow
             label="Follow Windows' Primary Display (recommended)"
@@ -140,6 +218,13 @@ export default function OverlayDisplayPage() {
       </Section>
     </Page>
   );
+}
+
+const SIZES = { 20: 'Small', 28: 'Medium', 38: 'Large', 50: 'Extra large' };
+
+/** The usual choices, plus the current value if it's something else. */
+function choices(labels: Record<number, string>, current: number, name: (n: number) => string): { value: string; label: string }[] {
+  return Object.entries({ [current]: name(current), ...labels }).map(([value, label]) => ({ value, label }));
 }
 
 function OptionRow({ label, hint, selected, onClick }: { label: string; hint?: string; selected: boolean; onClick: () => void }) {

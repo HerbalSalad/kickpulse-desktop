@@ -58,7 +58,7 @@ export function renderTwitchContent(content: string, emotesTag: string | null | 
   for (const { start, end, id } of replacements) {
     parts.push(escapeHtml(content.slice(cursor, start)));
     parts.push(
-      `<img src="https://static-cdn.jtvnw.net/emoticons/v2/${id}/default/dark/1.0" alt="" style="height:${size}px;width:auto;display:inline;vertical-align:middle;margin:0 1px;" loading="lazy" />`,
+      `<img src="https://static-cdn.jtvnw.net/emoticons/v2/${id}/default/dark/${size > 28 ? '3.0' : '1.0'}" alt="" style="height:${size}px;width:auto;display:inline;vertical-align:middle;margin:0 1px;" loading="lazy" />`,
     );
     cursor = end + 1;
   }

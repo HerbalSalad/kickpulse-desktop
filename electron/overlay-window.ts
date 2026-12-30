@@ -26,10 +26,20 @@
 import { BrowserWindow, screen, type Display } from 'electron';
 import path from 'node:path';
 import type { JumpscarePayload, ScenePlayPayload } from './types';
+import type { ChatFeedMessage } from './chat-feed';
+import { silenceScene } from './overlay-triggers';
+import { CHAT_OVERLAY_DEFAULTS, showsInOverlay, type ChatOverlayOptions } from './overlay-chat';
 
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
 
 let overlayWindow: BrowserWindow | null = null;
+// The user's own switches (Overlay Display page). `enabled` is jumpscares and
+// Scenes; chat has its own. With both off the window still exists, hidden,
+// because Light Reaction sounds play through it.
+let enabled = true;
+let sound = true;
+let chat: ChatOverlayOptions = CHAT_OVERLAY_DEFAULTS;
+const isVisible = () => enabled || chat.enabled;
 // Which real display id the overlay is currently positioned on — set by
 // createOverlayWindow()/moveOverlayToDisplay() below, read back by
 // getCurrentDisplay() for the Overlay settings page's own status readout.
@@ -128,7 +138,7 @@ export function watchDisplayChanges(getPreferredId: () => number | null, onResol
  *  channel), since this is a settings-page confirmation tool, not a real
  *  stream event. */
 export function flashHighlight(ms = 4000): void {
-  if (!overlayWindow) return;
+  if (!overlayWindow || !isVisible()) return;
   overlayWindow.webContents.send('overlay-highlight', { ms });
 }
 
@@ -182,7 +192,8 @@ export function createOverlayWindow(preferredDisplayId: number | null = null): B
     win.loadFile(path.join(__dirname, '../dist/overlay.html'));
   }
 
-  win.once('ready-to-show', () => win.showInactive());
+  win.once('ready-to-show', () => { if (isVisible()) win.showInactive(); });
+  win.webContents.on('did-finish-load', () => win.webContents.send('overlay-chat-options', chat));
 
   // Forward the renderer's own console output to the main process terminal
   // — this app has no devtools window open by default, so without this any
@@ -200,12 +211,39 @@ export function createOverlayWindow(preferredDisplayId: number | null = null): B
   return win;
 }
 
+export function setOverlayOptions(next: { enabled: boolean; sound: boolean; chat: ChatOverlayOptions }): void {
+  const wasEnabled = enabled;
+  const wasVisible = isVisible();
+  ({ enabled, sound, chat } = next);
+  if (!overlayWindow) return;
+  overlayWindow.webContents.send('overlay-chat-options', chat);
+  if (wasEnabled && !enabled) overlayWindow.webContents.send('overlay-stop-effects');
+  if (isVisible() === wasVisible) return;
+  if (isVisible()) {
+    overlayWindow.showInactive();
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  } else {
+    overlayWindow.hide();
+  }
+}
+
+/** Puts a chat message over the game, if that's on and the message qualifies. */
+export function showOverlayChat(msg: ChatFeedMessage): void {
+  if (showsInOverlay(msg, chat)) overlayWindow?.webContents.send('overlay-chat-message', msg);
+}
+
+/** Takes a deleted message off the screen; null takes all of them. */
+export function removeOverlayChat(id: string | null): void {
+  if (chat.enabled) overlayWindow?.webContents.send('overlay-chat-removed', id);
+}
+
 export function playJumpscare(payload: JumpscarePayload): void {
+  if (!enabled) return;
   if (!overlayWindow) {
     console.warn('[overlay] playJumpscare called but no overlay window exists');
     return;
   }
-  overlayWindow.webContents.send('play-jumpscare', payload);
+  overlayWindow.webContents.send('play-jumpscare', sound ? payload : { ...payload, volume: 0 });
 }
 
 /** Pulse Scenes — a richer, positioned text/media/light/shape/fill/counter/
@@ -214,11 +252,12 @@ export function playJumpscare(payload: JumpscarePayload): void {
  *  layer, so a scene and a jumpscare can in principle both be on screen at
  *  once without either needing a second transparent window. */
 export function playScene(payload: ScenePlayPayload): void {
+  if (!enabled) return;
   if (!overlayWindow) {
     console.warn('[overlay] playScene called but no overlay window exists');
     return;
   }
-  overlayWindow.webContents.send('play-scene', payload);
+  overlayWindow.webContents.send('play-scene', sound ? payload : { ...payload, scene: silenceScene(payload.scene) });
 }
 
 /** Exposed for a possible future "one overlay window per display" mode —
