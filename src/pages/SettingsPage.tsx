@@ -24,46 +24,15 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Settings, LogOut, Trash2, ExternalLink } from 'lucide-react';
 import { Page, Section, Button, Toggle, COLORS } from '../components/ui';
+import { LoginButtons } from '../components/AccountLogin';
 import { WEBSITE } from '../constants';
 
 export default function SettingsPage() {
-  const [apiKeyInput, setApiKeyInput] = useState('');
   const [status, setStatus] = useState<DesktopStatus | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // "Login with Kick/Twitch" (2026-10-20) — separate busy flag from the API
-  // key path so the two don't disable each other's buttons/messages.
-  const [loggingIn, setLoggingIn] = useState<'kick' | 'twitch' | null>(null);
-
   useEffect(() => {
     window.kickpulseDesktop.getStatus().then(setStatus);
     return window.kickpulseDesktop.onStatus(setStatus);
   }, []);
-
-  const connect = async () => {
-    if (!apiKeyInput.trim()) return;
-    setSaving(true);
-    setError(null);
-    const res = await window.kickpulseDesktop.saveApiKey(apiKeyInput.trim());
-    setSaving(false);
-    if (!res.ok) setError(res.error || 'Could not connect');
-    else setApiKeyInput('');
-  };
-
-  const loginWithKick = async () => {
-    setLoggingIn('kick');
-    setError(null);
-    const res = await window.kickpulseDesktop.loginWithKick();
-    setLoggingIn(null);
-    if (!res.ok) setError(res.error || 'Kick login failed');
-  };
-  const loginWithTwitch = async () => {
-    setLoggingIn('twitch');
-    setError(null);
-    const res = await window.kickpulseDesktop.loginWithTwitch();
-    setLoggingIn(null);
-    if (!res.ok) setError(res.error || 'Twitch login failed');
-  };
 
   const disconnect = async () => {
     await window.kickpulseDesktop.disconnect();
@@ -181,49 +150,10 @@ export default function SettingsPage() {
         ) : (
           <div>
             <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13, color: COLORS.text }}>Connect your account</div>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <Button onClick={loginWithKick} disabled={loggingIn !== null} style={{ flex: 1, background: '#00ff9d', color: '#04120c' }}>
-                {loggingIn === 'kick' ? 'Waiting for login…' : 'Login with Kick'}
-              </Button>
-              <Button onClick={loginWithTwitch} disabled={loggingIn !== null} style={{ flex: 1, background: '#9146ff', color: '#fff' }}>
-                {loggingIn === 'twitch' ? 'Waiting for login…' : 'Login with Twitch'}
-              </Button>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '14px 0' }}>
-              <div style={{ flex: 1, height: 1, background: COLORS.border }} />
-              <span style={{ fontSize: 11, color: COLORS.textFaint }}>OR</span>
-              <div style={{ flex: 1, height: 1, background: COLORS.border }} />
-            </div>
-            <label style={{ fontSize: 13, color: COLORS.textDim }}>
-              API key (
-              <a
-                href="#"
-                onClick={(e) => {
-                  e.preventDefault();
-                  window.kickpulseDesktop.openExternal('https://www.kickpulsebot.com/settings');
-                }}
-                style={{ color: '#a78bfa' }}
-              >
-                Dashboard → Settings → API Keys
-              </a>
-              )
-            </label>
-            <input
-              type="password"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder="kp_..."
-              style={input}
-            />
-            <Button onClick={connect} disabled={saving || !apiKeyInput.trim() || loggingIn !== null} style={{ marginTop: 10 }}>
-              {saving ? 'Connecting…' : 'Connect'}
-            </Button>
-            {error && <div style={{ color: '#f87171', fontSize: 13, marginTop: 8 }}>{error}</div>}
-            {status?.error && !error && <div style={{ color: '#f87171', fontSize: 13, marginTop: 8 }}>{status.error}</div>}
+            <LoginButtons />
+            {status?.error && <div style={{ color: '#f87171', fontSize: 13, marginTop: 8 }}>{status.error}</div>}
             <div style={{ fontSize: 11, color: COLORS.textFaint, marginTop: 10 }}>
-              This connects live triggers (chat commands, Pulse Engine, the meter maxing out) and the Dashboard's
-              own chat/event feed. To edit your widgets and overlays, use the tabs on the left — those log in on
-              their own, the same way the website does.
+              This connects your chat, events, Pulse Engine, widgets and overlays to this app.
             </div>
           </div>
         )}
@@ -276,8 +206,7 @@ export default function SettingsPage() {
       {userId && (
         <Section title="API Keys">
           <p style={{ fontSize: 12, color: COLORS.textDim, marginBottom: 10 }}>
-            Managed on the website only, deliberately — not rebuilt here, since letting this app mint
-            or revoke keys through its own API-key credential would let a leaked key keep itself alive.
+            For OBS docks and the Stream Deck plugin. Manage them on the website.
           </p>
           <Button onClick={() => window.kickpulseDesktop.openExternal(`${WEBSITE}/settings`)}>
             <ExternalLink size={13} /> Manage API Keys on the website

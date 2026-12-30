@@ -371,7 +371,6 @@ declare global {
       getConfig: () => Promise<DesktopConfig>;
       getStatus: () => Promise<DesktopStatus>;
       getEditorSession: () => Promise<{ kickToken: string | null; twitchToken: string | null } | null>;
-      saveApiKey: (apiKey: string) => Promise<IpcResult>;
       loginWithKick: () => Promise<IpcResult>;
       loginWithTwitch: () => Promise<IpcResult>;
       disconnect: () => Promise<void>;

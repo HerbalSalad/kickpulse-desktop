@@ -627,11 +627,7 @@ app.whenReady().then(async () => {
     return { ok: true };
   });
 
-  // Shared by config:save-api-key AND the two OAuth login handlers below —
-  // a real session_token from logging in goes through the IDENTICAL
-  // connect path a pasted API key does (same Bearer slot server-side, see
-  // oauth-login.ts's own header), so there's no reason for a second copy
-  // of this logic.
+  // Saves the login's session token and connects with it.
   async function saveApiKeyAndConnect(apiKey: string): Promise<{ ok: true } | { ok: false; error: string }> {
     try {
       const me = await getMe(apiKey);
@@ -655,11 +651,9 @@ app.whenReady().then(async () => {
       }
       return { ok: true };
     } catch (err: any) {
-      return { ok: false, error: err?.message || 'Invalid API key' };
+      return { ok: false, error: err?.message || 'Could not connect' };
     }
   }
-
-  ipcMain.handle('config:save-api-key', (_e, apiKey: string) => saveApiKeyAndConnect(apiKey));
 
   // "Login with Kick/Twitch" (2026-10-20) — see electron/oauth-login.ts's
   // own header for the full flow. Each one opens a real login window,

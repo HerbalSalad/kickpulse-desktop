@@ -69,3 +69,11 @@ test('changing a loaded config object does not change the stored one', () => {
   store.loadConfig().voiceRecognitionWords.push('b');
   expect(store.loadConfig().voiceRecognitionWords).toEqual(['a']);
 });
+
+test('a pasted API key from an older version counts as signed out, other settings stay', async () => {
+  store.saveConfig({ apiKey: 'kp_old', obsPassword: 'PW' });
+  await reopen();
+  expect(store.loadConfig()).toMatchObject({ apiKey: null, obsPassword: 'PW' });
+  store.saveConfig({ trayHintShown: true });
+  expect(JSON.parse(fs.readFileSync(file(), 'utf8')).apiKey).toBeNull();
+});

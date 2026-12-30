@@ -115,6 +115,9 @@ export function loadConfig(): DesktopConfig {
     if (value === null && stored) lockedSecrets[field] = stored;
     (merged as any)[field] = value ?? (field === 'apiKey' ? null : '');
   }
+  // Versions before 0.2.29 could connect with a pasted API key. It can't open
+  // the editors or link accounts, so it counts as signed out.
+  if (merged.apiKey?.startsWith('kp_')) merged.apiKey = null;
   // Something couldn't be decrypted — try again next time rather than
   // remembering it as missing.
   if (Object.keys(lockedSecrets).length === 0) cached = structuredClone(merged);

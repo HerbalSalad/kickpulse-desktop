@@ -103,8 +103,6 @@ contextBridge.exposeInMainWorld('kickpulseDesktop', {
   getStatus: (): Promise<DesktopStatus> => ipcRenderer.invoke('status:get'),
   // The account's own website session, for the embedded editors. null = connected with an API key.
   getEditorSession: (): Promise<{ kickToken: string | null; twitchToken: string | null } | null> => ipcRenderer.invoke('editor-session:get'),
-  saveApiKey: (apiKey: string): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('config:save-api-key', apiKey),
   // "Login with Kick/Twitch" (2026-10-20) — an alternative to pasting an
   // API key: opens a real login window, and on success connects this app
   // exactly as if that key had been entered. See electron/oauth-login.ts.
